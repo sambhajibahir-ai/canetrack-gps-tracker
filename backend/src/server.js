@@ -197,6 +197,23 @@ function createApp(options = {}) {
       const claims = verifyToken(token, store.getAuthSecret());
       if (claims && (claims.role === 'owner' || claims.role === 'driver') && claims.clientId) {
         store.requireWorkspace(claims.clientId);
+        if (claims.role === 'driver') {
+          const targetVehId = String(
+            body?.vehicleId ||
+              (Array.isArray(body?.points) ? body.points[0]?.vehicleId : '') ||
+              claims.vehicleId ||
+              ''
+          ).trim();
+          const veh = targetVehId ? store.getVehicle(claims.clientId, targetVehId) : null;
+          if (veh) {
+            if (
+              claims.sessionVersion !== undefined &&
+              (veh.driverSessionVersion || 1) !== claims.sessionVersion
+            ) {
+              throw Object.assign(new Error('Disconnected by Owner'), { statusCode: 401 });
+            }
+          }
+        }
         return claims;
       }
     }
@@ -313,6 +330,20 @@ function createApp(options = {}) {
           });
           await store.saveIfDirty();
           sendJson(res, 201, { client });
+          return;
+        }
+
+        const adminVehDisconnectMatch = pathname.match(
+          /^\/api\/admin\/clients\/([^/]+)\/vehicles\/([^/]+)\/disconnect-driver$/
+        );
+        if (req.method === 'POST' && adminVehDisconnectMatch) {
+          const cid = normalizeClientId(decodeURIComponent(adminVehDisconnectMatch[1]));
+          const vid = decodeURIComponent(adminVehDisconnectMatch[2]);
+          const { vehicle, alert } = store.disconnectDriverPhone(cid, vid);
+          await store.saveIfDirty();
+          broadcast(cid, 'vehicles', { vehicles: store.listVehicles(cid) });
+          if (alert) broadcast(cid, 'alert', alert);
+          sendJson(res, 200, { vehicle });
           return;
         }
 
@@ -491,19 +522,29 @@ function createApp(options = {}) {
           });
           return;
         }
+        const { vehicle: connectedVeh, alert } = store.markDriverConnected(clientId, vehicle.id);
+        await store.saveIfDirty();
+        broadcast(clientId, 'vehicles', { vehicles: store.listVehicles(clientId) });
+        if (alert) broadcast(clientId, 'alert', alert);
         const token = signToken(
-          { role: 'driver', clientId, vehicleId },
+          {
+            role: 'driver',
+            clientId,
+            vehicleId: connectedVeh.id,
+            sessionVersion: connectedVeh.driverSessionVersion || 1,
+          },
           store.getAuthSecret(),
           30 * 24 * 3600
         );
         sendJson(res, 200, {
           token,
           clientId,
-          vehicleId: vehicle.id,
-          vehicleName: vehicle.name,
-          vehicleType: vehicle.type,
-          gpsEnabled: vehicle.gpsEnabled !== false,
-          command: vehicle.gpsEnabled === false ? 'stop' : 'start',
+          vehicleId: connectedVeh.id,
+          vehicleName: connectedVeh.name,
+          vehicleType: connectedVeh.type,
+          driverConnected: true,
+          gpsEnabled: connectedVeh.gpsEnabled !== false,
+          command: connectedVeh.gpsEnabled === false ? 'stop' : 'start',
         });
         return;
       }
@@ -560,8 +601,19 @@ function createApp(options = {}) {
           });
           return;
         }
+        if (vehicle.driverConnected === false) {
+          sendJson(res, 401, {
+            exists: true,
+            driverConnected: false,
+            gpsEnabled: false,
+            command: 'disconnected',
+            error: 'Disconnected by Owner',
+          });
+          return;
+        }
         sendJson(res, 200, {
           exists: true,
+          driverConnected: true,
           clientId: claims.clientId,
           vehicleId: vehicle.id,
           vehicleName: vehicle.name,
@@ -717,6 +769,17 @@ function createApp(options = {}) {
           vehicleId: id,
           points: store.getHistory(clientId, id, limit, since),
         });
+        return;
+      }
+
+      const vehicleDisconnectMatch = pathname.match(/^\/api\/vehicles\/([^/]+)\/disconnect-driver$/);
+      if (req.method === 'POST' && vehicleDisconnectMatch) {
+        const id = decodeURIComponent(vehicleDisconnectMatch[1]);
+        const { vehicle, alert } = store.disconnectDriverPhone(clientId, id);
+        await store.saveIfDirty();
+        broadcast(clientId, 'vehicles', { vehicles: store.listVehicles(clientId) });
+        if (alert) broadcast(clientId, 'alert', alert);
+        sendJson(res, 200, { vehicle });
         return;
       }
 

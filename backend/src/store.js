@@ -484,6 +484,9 @@ class TrackingStore {
           ? Boolean(payload.gpsEnabled)
           : (existing?.gpsEnabled ?? true),
       gpsCommandUpdatedAt: existing?.gpsCommandUpdatedAt || new Date().toISOString(),
+      driverConnected: Boolean(payload.driverConnected ?? existing?.driverConnected ?? false),
+      driverConnectedAt: existing?.driverConnectedAt || null,
+      driverSessionVersion: existing?.driverSessionVersion || 1,
       isSimulated: Boolean(payload.isSimulated ?? existing?.isSimulated ?? false),
       createdAt: existing?.createdAt || new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -527,6 +530,55 @@ class TrackingStore {
       message: next
         ? `Owner started GPS tracking for ${vehicle.name}`
         : `Owner stopped GPS tracking for ${vehicle.name}`,
+      timestamp: vehicle.updatedAt,
+    });
+    this._scheduleSave();
+    return { vehicle, alert };
+  }
+
+  markDriverConnected(clientId, id) {
+    const ws = this.requireWorkspace(clientId);
+    const vehicle = ws.vehicles[id];
+    if (!vehicle) {
+      throw Object.assign(new Error('Vehicle not found'), { statusCode: 404 });
+    }
+    const wasConnected = Boolean(vehicle.driverConnected);
+    vehicle.driverConnected = true;
+    vehicle.driverConnectedAt = new Date().toISOString();
+    vehicle.updatedAt = vehicle.driverConnectedAt;
+    let alert = null;
+    if (!wasConnected) {
+      alert = this._addAlert(ws, {
+        level: 'info',
+        kind: 'driver_connected',
+        vehicleId: vehicle.id,
+        vehicleName: vehicle.name,
+        message: `Driver phone connected to ${vehicle.name}`,
+        timestamp: vehicle.updatedAt,
+      });
+    }
+    this._scheduleSave();
+    return { vehicle, alert };
+  }
+
+  disconnectDriverPhone(clientId, id) {
+    const ws = this.requireWorkspace(clientId);
+    const vehicle = ws.vehicles[id];
+    if (!vehicle) {
+      throw Object.assign(new Error('Vehicle not found'), { statusCode: 404 });
+    }
+    vehicle.driverConnected = false;
+    vehicle.gpsEnabled = false;
+    vehicle.driverSessionVersion = (vehicle.driverSessionVersion || 1) + 1;
+    vehicle.pairingCode = generateNumericOtp();
+    vehicle.gpsCommandUpdatedAt = new Date().toISOString();
+    vehicle.updatedAt = vehicle.gpsCommandUpdatedAt;
+    const alert = this._addAlert(ws, {
+      level: 'warning',
+      kind: 'driver_disconnected',
+      vehicleId: vehicle.id,
+      vehicleName: vehicle.name,
+      message: `Owner disconnected driver phone for ${vehicle.name}`,
       timestamp: vehicle.updatedAt,
     });
     this._scheduleSave();

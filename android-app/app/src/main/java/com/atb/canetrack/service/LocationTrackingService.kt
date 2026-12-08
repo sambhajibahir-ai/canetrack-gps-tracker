@@ -78,17 +78,6 @@ class LocationTrackingService : Service(), LocationListener {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_STOP -> {
-                prefs.setTrackingActive(false)
-                stopLocationUpdates()
-                syncExecutor?.shutdownNow()
-                syncExecutor = null
-                releaseWakeLock()
-                broadcastStatus(running = false)
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-                return START_NOT_STICKY
-            }
             ACTION_SYNC_NOW -> {
                 syncExecutor?.execute { pollCommandAndSync() }
             }
@@ -204,11 +193,12 @@ class LocationTrackingService : Service(), LocationListener {
             authToken = token
         )
 
-        if (cmd.ok && !cmd.exists) {
-            // Vehicle removed by Owner -> stop GPS and disconnect
+        if (cmd.ok && (!cmd.exists || cmd.disconnected)) {
+            // Vehicle removed or driver disconnected by Owner -> unlock and stop service
             ownerGpsEnabled = false
+            prefs.setAuthToken("")
             prefs.setTrackingActive(false)
-            lastSyncText = "Removed by Owner"
+            lastSyncText = if (cmd.disconnected) "Disconnected by Owner" else "Removed by Owner"
             stopLocationUpdates()
             broadcastStatus(running = false)
             mainHandler.post {
@@ -279,10 +269,16 @@ class LocationTrackingService : Service(), LocationListener {
                 authToken = token,
                 pointJsonStrings = batch.map { it.payloadJson }
             )
-            if (res.removed) {
+            if (res.removed || res.disconnected) {
                 ownerGpsEnabled = false
+                prefs.setAuthToken("")
+                prefs.setTrackingActive(false)
                 stopLocationUpdates()
-                lastSyncText = "Removed by Owner"
+                lastSyncText = if (res.disconnected) "Disconnected by Owner" else "Removed by Owner"
+                mainHandler.post {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
                 break
             }
             if (res.ok) {

@@ -3,9 +3,9 @@
     <string name="app_title">CaneTrack Driver GPS</string>
     <string name="company_brand">ATB Software • atbsoftware.in</string>
     <string name="notif_channel_name">Live Vehicle GPS Tracking</string>
-    <string name="status_active">Connected — GPS Active (Owner Started)</string>
-    <string name="status_paused_owner">Connected — GPS Stopped by Owner</string>
+    <string name="status_active">Locked to Owner — GPS Active</string>
+    <string name="status_paused_owner">Locked to Owner — GPS Stopped by Owner</string>
     <string name="status_stopped">Phone Not Connected</string>
     <string name="btn_start_shift">Connect Phone to Owner Control</string>
-    <string name="btn_stop_shift">Disconnect Phone</string>
+    <string name="btn_locked_by_owner">Connected — Locked (Only Owner Can Disconnect)</string>
 </resources>

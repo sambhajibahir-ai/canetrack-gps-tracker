@@ -157,18 +157,24 @@
         : state.selectedVehicles
             .map((v) => {
               const gpsOn = v.gpsEnabled !== false;
+              const connected = Boolean(v.driverConnected);
               return `
                 <div class="veh-row">
                   <div>
                     <strong>${escapeHtml(v.id)}</strong> — ${escapeHtml(v.name)}
-                    <div class="muted">${escapeHtml(v.type)} • Driver: ${escapeHtml(
-                v.driverName || 'Unassigned'
-              )} • OTP: <code>${escapeHtml(v.pairingCode || '------')}</code></div>
+                    <div class="muted">${escapeHtml(v.type)} • ${
+                connected ? '🔒 Phone Connected' : '📱 Unpaired'
+              } • OTP: <code>${escapeHtml(v.pairingCode || '------')}</code></div>
                   </div>
-                  <div style="display:flex;gap:6px;flex-shrink:0;">
+                  <div style="display:flex;gap:6px;flex-shrink:0;flex-wrap:wrap;">
                     <button class="btn btn-small ${gpsOn ? 'btn-danger' : 'btn-primary'}" data-vact="gps" data-vid="${escapeHtml(v.id)}" data-next="${!gpsOn}" type="button">
                       ${gpsOn ? 'Stop GPS' : 'Start GPS'}
                     </button>
+                    ${
+                      connected
+                        ? `<button class="btn btn-small btn-secondary" data-vact="disconnect" data-vid="${escapeHtml(v.id)}" type="button">Disconnect</button>`
+                        : ''
+                    }
                     <button class="btn btn-small btn-secondary" data-vact="remove" data-vid="${escapeHtml(v.id)}" type="button">
                       Remove
                     </button>
@@ -194,7 +200,7 @@
         <div class="form-row">
           <label>
             Reset Owner Password (leave blank to keep current)
-            <input type="password" name="password" minlength="4" placeholder="New password..." />
+            <input type="password" name="password" minlength="4" autocomplete="new-password" placeholder="New password..." />
           </label>
           <label>
             Account Status
@@ -327,6 +333,14 @@
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ gpsEnabled: btn.dataset.next === 'true' }),
             }
+          );
+          await loadClientVehicles(client.clientId);
+        } else if (btn.dataset.vact === 'disconnect') {
+          await adminFetch(
+            `/api/admin/clients/${encodeURIComponent(client.clientId)}/vehicles/${encodeURIComponent(
+              vid
+            )}/disconnect-driver`,
+            { method: 'POST' }
           );
           await loadClientVehicles(client.clientId);
         } else if (btn.dataset.vact === 'remove') {

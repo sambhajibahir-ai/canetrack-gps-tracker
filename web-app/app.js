@@ -140,6 +140,7 @@
         const selectedClass = v.id === state.selectedId ? 'selected' : '';
         const statusClass = `status-${v.connectionStatus || 'offline'}`;
         const gpsOn = v.gpsEnabled !== false;
+        const phoneConnected = Boolean(v.driverConnected);
         return `
           <div class="vehicle-card ${selectedClass}" data-id="${escapeHtml(v.id)}">
             <div class="card-top">
@@ -159,19 +160,30 @@
               <span>⚡ ${escapeHtml(speed)}</span>
               <span>📦 ${escapeHtml(load)}</span>
               <span>🔋 ${escapeHtml(bat)}</span>
+              <span>${phoneConnected ? '🔒 Phone Connected' : '📱 Unpaired'}</span>
               <span>🕒 ${formatTimeAgo(loc?.timestamp)}</span>
             </div>
             <div class="card-controls">
               <span class="gps-state ${gpsOn ? 'on' : 'off'}">
-                ${gpsOn ? '● Phone GPS ON' : '■ Stopped by Owner'}
+                ${gpsOn ? '● GPS ON' : '■ GPS Stopped'}
               </span>
-              <div style="display:flex;gap:6px;">
+              <div style="display:flex;gap:4px;flex-wrap:wrap;">
                 <button
                   class="btn btn-small ${gpsOn ? 'btn-danger' : 'btn-primary'}"
                   data-action="toggle-gps"
                   data-id="${escapeHtml(v.id)}"
                   type="button"
                 >${gpsOn ? 'Stop GPS' : 'Start GPS'}</button>
+                ${
+                  phoneConnected
+                    ? `<button
+                  class="btn btn-small btn-secondary"
+                  data-action="disconnect-phone"
+                  data-id="${escapeHtml(v.id)}"
+                  type="button"
+                >Disconnect</button>`
+                    : ''
+                }
                 <button
                   class="btn btn-small btn-secondary"
                   data-action="remove-veh"
@@ -406,6 +418,10 @@
     btnToggleGps.textContent = gpsOn ? 'Stop Driver GPS' : 'Start Driver GPS';
     btnToggleGps.className = `btn btn-small ${gpsOn ? 'btn-danger' : 'btn-primary'}`;
 
+    const btnDisconnectPhone = document.getElementById('btnDisconnectPhone');
+    btnDisconnectPhone.disabled = !v.driverConnected;
+    btnDisconnectPhone.textContent = v.driverConnected ? 'Disconnect Phone' : 'Phone Unpaired';
+
     detailCard.classList.remove('hidden');
   }
 
@@ -470,6 +486,19 @@
     }
   }
 
+  async function disconnectDriverPhoneById(vehicleId) {
+    const res = await apiFetch(
+      `/api/vehicles/${encodeURIComponent(vehicleId)}/disconnect-driver`,
+      { method: 'POST' }
+    );
+    if (res.ok) {
+      const data = await res.json();
+      const existing = state.vehicles.get(vehicleId) || {};
+      state.vehicles.set(vehicleId, { ...existing, ...data.vehicle });
+      renderAll();
+    }
+  }
+
   async function removeVehicleById(vehicleId) {
     const res = await apiFetch(`/api/vehicles/${encodeURIComponent(vehicleId)}`, {
       method: 'DELETE',
@@ -492,6 +521,8 @@
       const v = state.vehicles.get(id);
       if (actionBtn.dataset.action === 'toggle-gps' && v) {
         await setVehicleGpsEnabled(id, v.gpsEnabled === false);
+      } else if (actionBtn.dataset.action === 'disconnect-phone') {
+        await disconnectDriverPhoneById(id);
       } else if (actionBtn.dataset.action === 'remove-veh') {
         await removeVehicleById(id);
       }
@@ -566,6 +597,11 @@
     const v = state.vehicles.get(state.selectedId);
     if (!v) return;
     await setVehicleGpsEnabled(state.selectedId, v.gpsEnabled === false);
+  });
+
+  document.getElementById('btnDisconnectPhone').addEventListener('click', async () => {
+    if (!state.selectedId) return;
+    await disconnectDriverPhoneById(state.selectedId);
   });
 
   document.getElementById('btnToggleTrail').addEventListener('click', () => {

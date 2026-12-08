@@ -15,13 +15,15 @@ data class DriverCommandResult(
     val gpsEnabled: Boolean,
     val command: String,
     val vehicleName: String? = null,
-    val error: String? = null
+    val error: String? = null,
+    val disconnected: Boolean = false
 )
 
 data class BatchSyncResult(
     val ok: Boolean,
     val gpsEnabled: Boolean,
-    val removed: Boolean = false
+    val removed: Boolean = false,
+    val disconnected: Boolean = false
 )
 
 object ApiClient {
@@ -101,6 +103,15 @@ object ApiClient {
                     command = "removed",
                     error = json.optString("error", "Vehicle removed by Owner")
                 )
+            } else if (code == 401) {
+                DriverCommandResult(
+                    ok = true,
+                    exists = true,
+                    gpsEnabled = false,
+                    command = "disconnected",
+                    error = json.optString("error", "Disconnected by Owner"),
+                    disconnected = true
+                )
             } else if (code in 200..299) {
                 DriverCommandResult(
                     ok = true,
@@ -164,6 +175,8 @@ object ApiClient {
             val code = conn.responseCode
             if (code == 404) {
                 BatchSyncResult(ok = false, gpsEnabled = false, removed = true)
+            } else if (code == 401) {
+                BatchSyncResult(ok = false, gpsEnabled = false, disconnected = true)
             } else if (code in 200..299) {
                 val respText = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
                 val json = JSONObject(respText)

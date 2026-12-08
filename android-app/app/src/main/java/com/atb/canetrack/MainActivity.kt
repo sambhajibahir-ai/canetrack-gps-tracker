@@ -141,13 +141,16 @@ class MainActivity : AppCompatActivity() {
         loadSavedConfig()
 
         btnToggleShift.setOnClickListener {
-            saveCurrentConfig()
-            val isActive = prefs.load().trackingActive
-            if (isActive) {
-                stopTrackingService()
-            } else {
-                ensurePermissionsAndStart()
+            if (prefs.load().trackingActive) {
+                Toast.makeText(
+                    this,
+                    "Connected and locked. Only the Owner can disconnect this vehicle.",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@setOnClickListener
             }
+            saveCurrentConfig()
+            ensurePermissionsAndStart()
         }
 
         findViewById<Button>(R.id.btnUpdateStatus).setOnClickListener {
@@ -266,13 +269,6 @@ class MainActivity : AppCompatActivity() {
         ContextCompat.startForegroundService(this, intent)
     }
 
-    private fun stopTrackingService() {
-        val intent = Intent(this, LocationTrackingService::class.java).apply {
-            action = LocationTrackingService.ACTION_STOP
-        }
-        startService(intent)
-    }
-
     private fun openBatteryOptimizationSettings() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -296,13 +292,19 @@ class MainActivity : AppCompatActivity() {
         queueCount: Int,
         lastSync: String
     ) {
+        etServerUrl.isEnabled = !running
+        etClientId.isEnabled = !running
+        etDriverOtp.isEnabled = !running
+        etVehicleId.isEnabled = !running
+        btnToggleShift.isEnabled = !running
+
         if (running) {
             tvStatus.text = if (ownerGpsEnabled) {
                 getString(R.string.status_active)
             } else {
                 getString(R.string.status_paused_owner)
             }
-            btnToggleShift.text = getString(R.string.btn_stop_shift)
+            btnToggleShift.text = getString(R.string.btn_locked_by_owner)
         } else {
             tvStatus.text = getString(R.string.status_stopped)
             btnToggleShift.text = getString(R.string.btn_start_shift)

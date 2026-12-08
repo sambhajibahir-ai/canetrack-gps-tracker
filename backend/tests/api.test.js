@@ -38,6 +38,7 @@ test('serves owner dashboard, driver PWA, and ATB logo without legal text', asyn
     const driverHtml = await driverRes.text();
     assert.match(driverHtml, /CaneTrack Driver/);
     assert.match(driverHtml, /ATB Software/);
+    assert.match(driverHtml, /Only Owner can disconnect/);
     assert.doesNotMatch(driverHtml, /All rights reserved/);
 
     const logoRes = await fetch(`${baseUrl}/atb-logo.svg`);
@@ -221,8 +222,24 @@ test('enforces owner-only vehicle add/remove and remote GPS start/stop control',
     const cmdStart = await cmdStartRes.json();
     assert.equal(cmdStart.gpsEnabled, true);
     assert.equal(cmdStart.command, 'start');
+    assert.equal(cmdStart.driverConnected, true);
 
-    // 7. Owner REMOVES CUTTER-01 -> driver command returns 404 removed
+    // 7. Owner DISCONNECTS driver phone -> old driver token immediately rejected (401)
+    const disconnectRes = await fetch(`${baseUrl}/api/vehicles/CUTTER-01/disconnect-driver`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${ownerToken}` },
+    });
+    assert.equal(disconnectRes.status, 200);
+    const disconnectJson = await disconnectRes.json();
+    assert.equal(disconnectJson.vehicle.driverConnected, false);
+    assert.equal(disconnectJson.vehicle.gpsEnabled, false);
+
+    const cmdAfterDisc = await fetch(`${baseUrl}/api/driver/command?vehicleId=CUTTER-01`, {
+      headers: { Authorization: `Bearer ${driverToken}` },
+    });
+    assert.equal(cmdAfterDisc.status, 401);
+
+    // 8. Owner REMOVES CUTTER-01 -> driver command returns 404 removed
     const delRes = await fetch(`${baseUrl}/api/vehicles/CUTTER-01`, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${ownerToken}` },
@@ -230,13 +247,13 @@ test('enforces owner-only vehicle add/remove and remote GPS start/stop control',
     assert.equal(delRes.status, 200);
 
     const cmdRemovedRes = await fetch(`${baseUrl}/api/driver/command?vehicleId=CUTTER-01`, {
-      headers: { Authorization: `Bearer ${driverToken}` },
+      headers: { Authorization: `Bearer ${ownerToken}` },
     });
     assert.equal(cmdRemovedRes.status, 404);
     const cmdRemoved = await cmdRemovedRes.json();
     assert.equal(cmdRemoved.command, 'removed');
 
-    // 8. Tenant isolation check
+    // 9. Tenant isolation check
     const demoLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

@@ -13,6 +13,7 @@
   const statusSub = document.getElementById('statusSub');
   const queueBadge = document.getElementById('queueBadge');
   const btnToggleTrack = document.getElementById('btnToggleTrack');
+  const lockedBadge = document.getElementById('lockedBadge');
   const btnManualPing = document.getElementById('btnManualPing');
   const loadGrid = document.getElementById('loadGrid');
 
@@ -27,6 +28,7 @@
   let driverToken = null;
 
   function loadConfig() {
+    let wasConnected = false;
     try {
       const cfg = JSON.parse(localStorage.getItem(STORAGE_CFG) || '{}');
       clientIdEl.value = cfg.clientId || 'DEMO';
@@ -34,12 +36,14 @@
       vehicleIdEl.value = cfg.vehicleId || 'CUTTER-01';
       currentLoadStatus = cfg.loadStatus || 'idle';
       driverToken = cfg.driverToken || null;
+      wasConnected = Boolean(cfg.connected && cfg.driverToken);
     } catch {
       clientIdEl.value = 'DEMO';
       driverOtpEl.value = '123456';
       vehicleIdEl.value = 'CUTTER-01';
     }
     syncLoadButtons();
+    return wasConnected;
   }
 
   function saveConfig() {
@@ -51,6 +55,7 @@
         vehicleId: vehicleIdEl.value.trim(),
         loadStatus: currentLoadStatus,
         driverToken,
+        connected,
       })
     );
   }
@@ -93,7 +98,6 @@
       throw new Error(data.error || 'Authentication failed');
     }
     driverToken = data.token;
-    saveConfig();
     return data;
   }
 
@@ -214,11 +218,11 @@
         { headers }
       );
       if (res.status === 404) {
-        disconnectPhone('Vehicle removed or not registered by Owner');
+        unlockFromOwner('Vehicle removed or not registered by Owner');
         return;
       }
       if (res.status === 401) {
-        disconnectPhone('Invalid Client Code or Driver OTP');
+        unlockFromOwner('Disconnected by Owner');
         return;
       }
       if (res.ok) {
@@ -226,7 +230,7 @@
         await applyOwnerCommand(cmd);
       }
     } catch {
-      // keep existing state when offline
+      // keep locked state when offline
     }
   }
 
@@ -263,13 +267,12 @@
       });
       if (res.status === 404) {
         setQueue([]);
-        disconnectPhone('Vehicle removed by Owner');
+        unlockFromOwner('Vehicle removed by Owner');
         return;
       }
       if (res.status === 401) {
-        driverToken = null;
-        saveConfig();
-        disconnectPhone('Invalid Client Code or Driver OTP');
+        setQueue([]);
+        unlockFromOwner('Disconnected by Owner');
         return;
       }
       if (res.ok) {
@@ -289,15 +292,20 @@
     }
   }
 
+  function applyConnectedLockUi() {
+    btnToggleTrack.style.display = 'none';
+    lockedBadge.style.display = 'flex';
+    [clientIdEl, driverOtpEl, vehicleIdEl].forEach((el) => {
+      el.disabled = true;
+    });
+  }
+
   async function connectPhone() {
     try {
       const loginData = await authenticateDriver();
       connected = true;
-      btnToggleTrack.textContent = 'Disconnect Phone';
-      btnToggleTrack.classList.add('stop');
-      [clientIdEl, driverOtpEl, vehicleIdEl].forEach((el) => {
-        el.disabled = true;
-      });
+      saveConfig();
+      applyConnectedLockUi();
       await applyOwnerCommand(loginData);
       if (commandTimer) clearInterval(commandTimer);
       commandTimer = setInterval(pollOwnerCommand, 4000);
@@ -308,9 +316,12 @@
     }
   }
 
-  function disconnectPhone(reason = 'Phone disconnected') {
+  // Only invoked when the Owner disconnects or removes this vehicle from the server.
+  function unlockFromOwner(reason) {
     connected = false;
     ownerGpsEnabled = false;
+    driverToken = null;
+    saveConfig();
     stopGpsWatch();
     if (commandTimer) {
       clearInterval(commandTimer);
@@ -319,17 +330,16 @@
     [clientIdEl, driverOtpEl, vehicleIdEl].forEach((el) => {
       el.disabled = false;
     });
+    btnToggleTrack.style.display = '';
+    lockedBadge.style.display = 'none';
     statusBanner.classList.remove('active');
-    statusTitle.textContent = 'Phone Not Connected';
+    statusTitle.textContent = 'Disconnected by Owner';
     statusSub.textContent = reason;
     assignedVehicleInfo.textContent = 'Vehicle details and GPS Start/Stop are controlled by the Owner.';
-    btnToggleTrack.textContent = 'Connect Phone to Owner Control';
-    btnToggleTrack.classList.remove('stop');
   }
 
   btnToggleTrack.addEventListener('click', () => {
     if (!connected) connectPhone();
-    else disconnectPhone();
   });
 
   btnManualPing.addEventListener('click', async () => {
@@ -367,14 +377,22 @@
 
   [clientIdEl, driverOtpEl, vehicleIdEl].forEach((el) => {
     el.addEventListener('change', () => {
-      driverToken = null;
-      saveConfig();
+      if (!connected) {
+        driverToken = null;
+        saveConfig();
+      }
     });
   });
 
   window.addEventListener('online', flushQueue);
   setInterval(flushQueue, 15000);
 
-  loadConfig();
+  const wasConnected = loadConfig();
   setQueue(getQueue());
+  if (wasConnected) {
+    connected = true;
+    applyConnectedLockUi();
+    pollOwnerCommand();
+    commandTimer = setInterval(pollOwnerCommand, 4000);
+  }
 })();
