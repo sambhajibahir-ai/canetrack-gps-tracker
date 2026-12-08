@@ -107,6 +107,34 @@ function verifyToken(token, secret) {
   }
 }
 
+function encryptSecret(plaintext, masterSecret) {
+  const key = crypto.createHash('sha256').update(String(masterSecret || '')).digest();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(String(plaintext || ''), 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
+}
+
+function decryptSecret(payload, masterSecret) {
+  if (!payload || typeof payload !== 'string') return null;
+  const parts = payload.split(':');
+  if (parts.length !== 3) return null;
+  try {
+    const [ivHex, tagHex, dataHex] = parts;
+    const key = crypto.createHash('sha256').update(String(masterSecret || '')).digest();
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(ivHex, 'hex'));
+    decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+    const decrypted = Buffer.concat([
+      decipher.update(Buffer.from(dataHex, 'hex')),
+      decipher.final(),
+    ]);
+    return decrypted.toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
 module.exports = {
   normalizeClientId,
   hashPassword,
@@ -115,4 +143,6 @@ module.exports = {
   constantTimeMatch,
   signToken,
   verifyToken,
+  encryptSecret,
+  decryptSecret,
 };

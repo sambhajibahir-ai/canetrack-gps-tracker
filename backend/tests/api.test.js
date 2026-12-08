@@ -457,6 +457,35 @@ test('admin console password gate manages clients, passwords, suspension, OTPs, 
     });
     assert.equal(suspendedLogin.status, 403);
 
+    // 7b. Admin can reveal encrypted credentials & export full client data even when suspended
+    const credsRes = await fetch(`${baseUrl}/api/admin/clients/SHINDE-CANE/credentials`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(credsRes.status, 200);
+    const { credentials } = await credsRes.json();
+    assert.equal(credentials.password, 'new-password-99');
+    assert.equal(credentials.passwordRecoverable, true);
+    assert.equal(credentials.vehicleCredentials.length, 1);
+    assert.equal(credentials.vehicleCredentials[0].vehicleId, 'CUTTER-09');
+
+    const demoCredsRes = await fetch(`${baseUrl}/api/admin/clients/DEMO/credentials`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(demoCredsRes.status, 200);
+    const { credentials: demoCreds } = await demoCredsRes.json();
+    assert.equal(demoCreds.password, 'demo123');
+
+    const exportRes = await fetch(`${baseUrl}/api/admin/clients/SHINDE-CANE/export`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(exportRes.status, 200);
+    const exported = await exportRes.json();
+    assert.equal(exported.client.clientId, 'SHINDE-CANE');
+    assert.equal(exported.vehicles.length, 1);
+    assert.equal(exported.vehicles[0].id, 'CUTTER-09');
+    assert.equal(exported.client.passwordHash, undefined);
+    assert.equal(exported.client.encryptedPassword, undefined);
+
     // 8. Delete client workspace
     const delClientRes = await fetch(`${baseUrl}/api/admin/clients/SHINDE-CANE`, {
       method: 'DELETE',

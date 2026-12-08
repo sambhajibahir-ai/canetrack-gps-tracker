@@ -9,6 +9,8 @@ const {
   verifyPassword,
   generateNumericOtp,
   constantTimeMatch,
+  encryptSecret,
+  decryptSecret,
 } = require('./auth');
 
 const VEHICLE_TYPES = new Set(['cutter', 'tractor', 'truck', 'support']);
@@ -64,6 +66,7 @@ function createWorkspace(clientId, clientName, passwordHash, extra = {}) {
     clientId,
     clientName: String(clientName || clientId).trim(),
     passwordHash,
+    encryptedPassword: extra.encryptedPassword || null,
     active: extra.active !== undefined ? Boolean(extra.active) : false,
     contactPhone: String(extra.contactPhone || '').trim(),
     notes: String(extra.notes || '').trim(),
@@ -102,8 +105,10 @@ function createWorkspace(clientId, clientName, passwordHash, extra = {}) {
 }
 
 function defaultState() {
+  const authSecret = process.env.AUTH_SECRET || crypto.randomBytes(32).toString('hex');
   const demo = createWorkspace('DEMO', 'Demo Fleet', hashPassword('demo123'), {
     active: true,
+    encryptedPassword: encryptSecret('demo123', authSecret),
   });
   demo.driverOtps.push({
     code: '123456',
@@ -111,7 +116,7 @@ function defaultState() {
     expiresAt: Date.now() + 365 * 24 * 3600 * 1000,
   });
   return {
-    authSecret: crypto.randomBytes(32).toString('hex'),
+    authSecret,
     workspaces: {
       DEMO: demo,
     },
@@ -310,7 +315,9 @@ class TrackingStore {
       throw Object.assign(new Error(`Client Code "${id}" is already registered`), { statusCode: 409 });
     }
     const passwordHash = hashPassword(password);
+    const encryptedPassword = encryptSecret(password, this.getAuthSecret());
     const ws = createWorkspace(id, clientName || id, passwordHash, {
+      encryptedPassword,
       contactPhone,
       notes,
       active,
@@ -333,6 +340,7 @@ class TrackingStore {
     }
     if (payload.password !== undefined && String(payload.password).length > 0) {
       ws.passwordHash = hashPassword(payload.password);
+      ws.encryptedPassword = encryptSecret(payload.password, this.getAuthSecret());
     }
     if (payload.active !== undefined) {
       ws.active = Boolean(payload.active);
@@ -366,6 +374,68 @@ class TrackingStore {
     return true;
   }
 
+  getClientCredentials(clientId) {
+    const ws = this.requireWorkspace(clientId, { allowSuspended: true });
+    let password = decryptSecret(ws.encryptedPassword, this.getAuthSecret());
+    if (!password && ws.clientId === 'DEMO' && verifyPassword('demo123', ws.passwordHash)) {
+      password = 'demo123';
+    }
+    const now = Date.now();
+    const ownerOtps = (ws.ownerOtps || [])
+      .filter((o) => o.expiresAt > now)
+      .map((o) => ({
+        code: o.code,
+        expiresAt: new Date(o.expiresAt).toISOString(),
+      }));
+    const driverOtps = (ws.driverOtps || [])
+      .filter((o) => o.expiresAt > now)
+      .map((o) => ({
+        code: o.code,
+        vehicleId: o.vehicleId,
+        expiresAt: new Date(o.expiresAt).toISOString(),
+      }));
+    const vehicleCredentials = Object.values(ws.vehicles || {}).map((v) => ({
+      vehicleId: v.id,
+      vehicleName: v.name,
+      type: v.type,
+      pairingCode: v.pairingCode || '',
+      driverConnected: Boolean(v.driverConnected),
+      gpsEnabled: v.gpsEnabled !== false,
+    }));
+
+    return {
+      clientId: ws.clientId,
+      clientName: ws.clientName,
+      active: ws.active !== false,
+      contactPhone: ws.contactPhone || '',
+      password: password || null,
+      passwordRecoverable: Boolean(password),
+      ownerOtps,
+      driverOtps,
+      vehicleCredentials,
+    };
+  }
+
+  exportClientData(clientId) {
+    const ws = this.requireWorkspace(clientId, { allowSuspended: true });
+    return {
+      exportedAt: new Date().toISOString(),
+      client: {
+        clientId: ws.clientId,
+        clientName: ws.clientName,
+        active: ws.active !== false,
+        contactPhone: ws.contactPhone || '',
+        notes: ws.notes || '',
+        createdAt: ws.createdAt,
+      },
+      vehicles: this.listVehicles(ws.clientId, { allowSuspended: true }),
+      history: ws.history || {},
+      geofences: ws.geofences || [],
+      trips: ws.trips || [],
+      alerts: ws.alerts || [],
+    };
+  }
+
   authenticateOwner({ clientId, password, otp }) {
     const id = normalizeClientId(clientId);
     const ws = this.state.workspaces[id];
@@ -397,8 +467,8 @@ class TrackingStore {
     return { clientId: ws.clientId, clientName: ws.clientName };
   }
 
-  generateOwnerOtp(clientId) {
-    const ws = this.requireWorkspace(clientId);
+  generateOwnerOtp(clientId, options = {}) {
+    const ws = this.requireWorkspace(clientId, options);
     const now = Date.now();
     ws.ownerOtps = (ws.ownerOtps || []).filter((item) => item.expiresAt > now);
     const code = generateNumericOtp();
@@ -411,8 +481,8 @@ class TrackingStore {
     };
   }
 
-  generateDriverOtp(clientId, vehicleId = 'ANY') {
-    const ws = this.requireWorkspace(clientId);
+  generateDriverOtp(clientId, vehicleId = 'ANY', options = {}) {
+    const ws = this.requireWorkspace(clientId, options);
     const targetVeh = String(vehicleId || 'ANY').trim() || 'ANY';
     const now = Date.now();
     ws.driverOtps = (ws.driverOtps || []).filter((item) => item.expiresAt > now);
@@ -453,8 +523,8 @@ class TrackingStore {
 
   // ---- Fleet Operations (Scoped to clientId) ----
 
-  listVehicles(clientId) {
-    const ws = this.requireWorkspace(clientId);
+  listVehicles(clientId, options = {}) {
+    const ws = this.requireWorkspace(clientId, options);
     const now = Date.now();
     return Object.values(ws.vehicles).map((v) => {
       const lastSeenMs = v.lastLocation ? Date.parse(v.lastLocation.timestamp) : 0;

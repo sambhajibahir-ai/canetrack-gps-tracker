@@ -406,7 +406,7 @@ function createApp(options = {}) {
         const adminOwnerOtpMatch = pathname.match(/^\/api\/admin\/clients\/([^/]+)\/owner-otp$/);
         if (req.method === 'POST' && adminOwnerOtpMatch) {
           const cid = normalizeClientId(decodeURIComponent(adminOwnerOtpMatch[1]));
-          const result = store.generateOwnerOtp(cid);
+          const result = store.generateOwnerOtp(cid, { allowSuspended: true });
           await store.saveIfDirty();
           sendJson(res, 200, result);
           return;
@@ -416,9 +416,27 @@ function createApp(options = {}) {
         if (req.method === 'POST' && adminDriverOtpMatch) {
           const cid = normalizeClientId(decodeURIComponent(adminDriverOtpMatch[1]));
           const body = await readJsonBody(req);
-          const result = store.generateDriverOtp(cid, body.vehicleId || 'ANY');
+          const result = store.generateDriverOtp(cid, body.vehicleId || 'ANY', {
+            allowSuspended: true,
+          });
           await store.saveIfDirty();
           sendJson(res, 200, result);
+          return;
+        }
+
+        const adminCredsMatch = pathname.match(/^\/api\/admin\/clients\/([^/]+)\/credentials$/);
+        if (req.method === 'GET' && adminCredsMatch) {
+          const cid = normalizeClientId(decodeURIComponent(adminCredsMatch[1]));
+          const credentials = store.getClientCredentials(cid);
+          sendJson(res, 200, { credentials });
+          return;
+        }
+
+        const adminExportMatch = pathname.match(/^\/api\/admin\/clients\/([^/]+)\/export$/);
+        if (req.method === 'GET' && adminExportMatch) {
+          const cid = normalizeClientId(decodeURIComponent(adminExportMatch[1]));
+          const exportData = store.exportClientData(cid);
+          sendJson(res, 200, exportData);
           return;
         }
 

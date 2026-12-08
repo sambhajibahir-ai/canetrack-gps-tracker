@@ -122,6 +122,61 @@
       border: 1px solid var(--border);
       font-size: 12px;
     }
+    .pwd-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+    .pwd-wrap input {
+      width: 100%;
+      padding-right: 36px;
+    }
+    .eye-btn {
+      position: absolute;
+      right: 6px;
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      cursor: pointer;
+      padding: 4px;
+      display: grid;
+      place-items: center;
+      border-radius: 6px;
+    }
+    .eye-btn:hover {
+      color: var(--text);
+      background: rgba(255, 255, 255, 0.06);
+    }
+    .inline-eye-btn {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 7px;
+      padding: 5px 8px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12px;
+    }
+    .inline-eye-btn:hover {
+      border-color: var(--primary);
+      color: var(--primary);
+    }
+    .data-preview {
+      margin: 0;
+      max-height: 220px;
+      overflow: auto;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      font-size: 11px;
+      line-height: 1.45;
+      color: #cbd5e1;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
     @media (max-width: 960px) {
       .admin-main {
         grid-template-columns: 1fr;
@@ -232,7 +287,12 @@
         <div class="form-row">
           <label>
             Owner Password (min 4 chars)
-            <input type="password" name="password" required minlength="4" placeholder="Set client password" />
+            <div class="pwd-wrap">
+              <input type="password" id="createClientPwdInput" name="password" required minlength="4" autocomplete="new-password" placeholder="Set client password" />
+              <button class="eye-btn" type="button" data-toggle-input="createClientPwdInput" title="Show/Hide password" aria-label="Show/Hide password">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+              </button>
+            </div>
           </label>
           <label>
             Contact Phone
@@ -267,13 +327,18 @@
       <form id="adminLoginForm" class="modal-form">
         <label>
           Admin Password
-          <input
-            type="password"
-            id="adminPasswordInput"
-            name="password"
-            required
-            placeholder="Enter Admin Password"
-          />
+          <div class="pwd-wrap">
+            <input
+              type="password"
+              id="adminPasswordInput"
+              name="password"
+              required
+              placeholder="Enter Admin Password"
+            />
+            <button class="eye-btn" type="button" data-toggle-input="adminPasswordInput" title="Show/Hide password" aria-label="Show/Hide password">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
         </label>
         <p class="auth-error hidden" id="adminLoginError"></p>
         <button class="btn btn-primary" type="submit">Unlock Admin Console</button>
