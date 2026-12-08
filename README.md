@@ -68,18 +68,18 @@ This project includes `vercel.json` and `api/index.js` so you can deploy directl
    - **Framework Preset:** `Other`
    - **Build Command:** *(leave empty)*
    - **Output Directory:** *(leave empty)*
-3. **Recommended for production persistence:** Vercel serverless functions have an ephemeral `/tmp` filesystem. Add a free **Upstash Redis** (or Vercel KV) integration in your Vercel Project → **Storage / Environment Variables**:
+3. **Recommended for production persistence & auth:** Vercel serverless functions have an ephemeral `/tmp` filesystem. Add a free **Upstash Redis** (or Vercel KV) integration and an `AUTH_SECRET` key in your Vercel Project → **Settings → Environment Variables**:
    - `UPSTASH_REDIS_REST_URL`
    - `UPSTASH_REDIS_REST_TOKEN`
-   (Or `KV_REST_API_URL` and `KV_REST_API_TOKEN`.) When configured, all serverless instances share persistent vehicle, route history, geofence, and alert state.
+   - `AUTH_SECRET` *(any long random string so signed Owner/Driver tokens stay valid across all serverless instances)*
 4. Once deployed (e.g. `https://canetrack-gps-tracker.vercel.app`), set the **Owner Server URL** in the Android app (`android-app/`) to `https://canetrack-gps-tracker.vercel.app`, and drivers can also open `https://canetrack-gps-tracker.vercel.app/driver` directly over HTTPS.
 
 ---
 
-## Legal & Company Information
+## 5. Client-Specific Password & 6-Digit OTP Access
 
-- **Company:** ATB Software
-- **Website:** https://atbsoftware.in
-- **Address:** Ivy Estate, Wagholi, Pune, Maharashtra 412207, India
-- **Support Email:** support@atbsoftware.in
-- **Copyright:** © 2026 ATB Software. All rights reserved.
+- **Owner Dashboard (`/`)**:
+  - Click **New Client Setup** to create an isolated workspace with a **Client Code** (e.g. `PATIL-FARM`) and **Owner Password**, or click **Open Demo Fleet (`DEMO` / `demo123`)** to test immediately.
+  - Use **Access & OTP** in the top bar to generate a **6-digit Owner Login OTP** (15-min single-use) or a **6-digit Driver Pairing OTP** (24h).
+- **Driver Apps (`/driver` and `android-app/`)**:
+  - Drivers enter the **Client Code**, **Vehicle ID**, and the **6-digit Driver OTP** shown on the Owner Dashboard (for `DEMO`, the standing driver OTP is `123456`).

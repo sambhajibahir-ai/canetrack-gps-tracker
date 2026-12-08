@@ -3,6 +3,13 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const {
+  normalizeClientId,
+  hashPassword,
+  verifyPassword,
+  generateNumericOtp,
+  constantTimeMatch,
+} = require('./auth');
 
 const VEHICLE_TYPES = new Set(['cutter', 'tractor', 'truck', 'support']);
 const LOAD_STATUSES = new Set([
@@ -24,9 +31,6 @@ const OVERSPEED_KMH = {
   support: 80,
 };
 
-/**
- * Compute great-circle distance between two lat/lng points in meters.
- */
 function haversineMeters(lat1, lng1, lat2, lng2) {
   const R = 6371000;
   const toRad = (deg) => (deg * Math.PI) / 180;
@@ -55,12 +59,14 @@ function generateId(prefix) {
   return `${prefix}_${crypto.randomBytes(4).toString('hex')}`;
 }
 
-function generatePairingCode() {
-  return crypto.randomBytes(3).toString('hex').toUpperCase();
-}
-
-function defaultState() {
+function createWorkspace(clientId, clientName, passwordHash) {
   return {
+    clientId,
+    clientName: String(clientName || clientId).trim(),
+    passwordHash,
+    createdAt: new Date().toISOString(),
+    ownerOtps: [],
+    driverOtps: [],
     vehicles: {},
     history: {},
     geofences: [
@@ -92,6 +98,21 @@ function defaultState() {
   };
 }
 
+function defaultState() {
+  const demo = createWorkspace('DEMO', 'Demo Fleet', hashPassword('demo123'));
+  demo.driverOtps.push({
+    code: '123456',
+    vehicleId: 'ANY',
+    expiresAt: Date.now() + 365 * 24 * 3600 * 1000,
+  });
+  return {
+    authSecret: crypto.randomBytes(32).toString('hex'),
+    workspaces: {
+      DEMO: demo,
+    },
+  };
+}
+
 function getRedisConfig() {
   const url = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '';
   const token = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '';
@@ -107,7 +128,7 @@ class TrackingStore {
     this.dataDir = path.dirname(dataFile);
     this.serverless = Boolean(options.serverless || process.env.VERCEL);
     this.redis = getRedisConfig();
-    this.redisKey = process.env.CANETRACK_REDIS_KEY || 'canetrack:state:v1';
+    this.redisKey = process.env.CANETRACK_REDIS_KEY || 'canetrack:state:v2';
     this.state = defaultState();
     this._saveTimer = null;
     this._dirty = false;
@@ -115,19 +136,26 @@ class TrackingStore {
     this._loadLocal();
   }
 
+  getAuthSecret() {
+    if (process.env.AUTH_SECRET) return process.env.AUTH_SECRET;
+    if (!this.state.authSecret) {
+      this.state.authSecret = crypto.randomBytes(32).toString('hex');
+      this._scheduleSave();
+    }
+    return this.state.authSecret;
+  }
+
   _applyParsedState(parsed) {
     if (!parsed || typeof parsed !== 'object') return;
-    this.state = {
-      vehicles: parsed.vehicles || {},
-      history: parsed.history || {},
-      geofences: Array.isArray(parsed.geofences) ? parsed.geofences : defaultState().geofences,
-      trips: Array.isArray(parsed.trips) ? parsed.trips : [],
-      alerts: Array.isArray(parsed.alerts) ? parsed.alerts : [],
-      simulatorRunning: Boolean(parsed.simulatorRunning),
-      simulatorTick: Number(parsed.simulatorTick) || 0,
-      simulatorLastStepMs: Number(parsed.simulatorLastStepMs) || 0,
-      simulatorActors: Array.isArray(parsed.simulatorActors) ? parsed.simulatorActors : null,
-    };
+    if (parsed.workspaces && typeof parsed.workspaces === 'object') {
+      this.state = {
+        authSecret: parsed.authSecret || this.state.authSecret || crypto.randomBytes(32).toString('hex'),
+        workspaces: parsed.workspaces,
+      };
+    }
+    if (!this.state.workspaces.DEMO) {
+      this.state.workspaces.DEMO = defaultState().workspaces.DEMO;
+    }
   }
 
   _loadLocal() {
@@ -147,10 +175,6 @@ class TrackingStore {
     }
   }
 
-  /**
-   * Syncs state from Upstash/Vercel KV Redis before handling a serverless request,
-   * or reloads /tmp state if needed.
-   */
   async syncBeforeRequest() {
     if (!this.redis) return;
     try {
@@ -169,10 +193,7 @@ class TrackingStore {
 
   _scheduleSave() {
     this._dirty = true;
-    if (this.serverless) {
-      // Serverless invocations call saveIfDirty() before responding.
-      return;
-    }
+    if (this.serverless) return;
     if (this._saveTimer) return;
     this._saveTimer = setTimeout(() => {
       this._saveTimer = null;
@@ -221,9 +242,115 @@ class TrackingStore {
     this._writeSync();
   }
 
-  listVehicles() {
+  // ---- Client Auth & OTP Management ----
+
+  getWorkspace(clientId) {
+    const id = normalizeClientId(clientId || 'DEMO');
+    return this.state.workspaces[id] || null;
+  }
+
+  requireWorkspace(clientId) {
+    const ws = this.getWorkspace(clientId);
+    if (!ws) {
+      throw Object.assign(new Error('Unknown Client Code'), { statusCode: 404 });
+    }
+    return ws;
+  }
+
+  registerClient({ clientId, clientName, password }) {
+    const id = normalizeClientId(clientId);
+    if (this.state.workspaces[id]) {
+      throw Object.assign(new Error(`Client Code "${id}" is already registered`), { statusCode: 409 });
+    }
+    const passwordHash = hashPassword(password);
+    const ws = createWorkspace(id, clientName || id, passwordHash);
+    this.state.workspaces[id] = ws;
+    this._scheduleSave();
+    return { clientId: ws.clientId, clientName: ws.clientName };
+  }
+
+  authenticateOwner({ clientId, password, otp }) {
+    const id = normalizeClientId(clientId);
+    const ws = this.state.workspaces[id];
+    if (!ws) {
+      throw Object.assign(new Error('Invalid Client Code or credentials'), { statusCode: 401 });
+    }
+    if (password && verifyPassword(password, ws.passwordHash)) {
+      return { clientId: ws.clientId, clientName: ws.clientName };
+    }
+    if (otp) {
+      const now = Date.now();
+      ws.ownerOtps = (ws.ownerOtps || []).filter((item) => item.expiresAt > now);
+      const matchIdx = ws.ownerOtps.findIndex((item) => constantTimeMatch(otp, item.code));
+      if (matchIdx !== -1) {
+        ws.ownerOtps.splice(matchIdx, 1);
+        this._scheduleSave();
+        return { clientId: ws.clientId, clientName: ws.clientName };
+      }
+    }
+    throw Object.assign(new Error('Invalid Client Code, password, or OTP'), { statusCode: 401 });
+  }
+
+  generateOwnerOtp(clientId) {
+    const ws = this.requireWorkspace(clientId);
     const now = Date.now();
-    return Object.values(this.state.vehicles).map((v) => {
+    ws.ownerOtps = (ws.ownerOtps || []).filter((item) => item.expiresAt > now);
+    const code = generateNumericOtp();
+    const expiresAt = now + 15 * 60 * 1000;
+    ws.ownerOtps.push({ code, expiresAt });
+    this._scheduleSave();
+    return {
+      otp: code,
+      expiresAt: new Date(expiresAt).toISOString(),
+    };
+  }
+
+  generateDriverOtp(clientId, vehicleId = 'ANY') {
+    const ws = this.requireWorkspace(clientId);
+    const targetVeh = String(vehicleId || 'ANY').trim() || 'ANY';
+    const now = Date.now();
+    ws.driverOtps = (ws.driverOtps || []).filter((item) => item.expiresAt > now);
+    const code = generateNumericOtp();
+    const expiresAt = now + 24 * 60 * 60 * 1000;
+    ws.driverOtps.push({ code, vehicleId: targetVeh, expiresAt });
+
+    if (targetVeh !== 'ANY' && ws.vehicles[targetVeh]) {
+      ws.vehicles[targetVeh].pairingCode = code;
+      ws.vehicles[targetVeh].updatedAt = new Date().toISOString();
+    }
+    this._scheduleSave();
+    return {
+      otp: code,
+      vehicleId: targetVeh,
+      expiresAt: new Date(expiresAt).toISOString(),
+    };
+  }
+
+  verifyDriverOtp(clientId, vehicleId, otp) {
+    const ws = this.requireWorkspace(clientId);
+    const vid = String(vehicleId || '').trim();
+    const cleanOtp = String(otp || '').trim();
+    if (!cleanOtp) return false;
+
+    if (vid && ws.vehicles[vid] && constantTimeMatch(cleanOtp, ws.vehicles[vid].pairingCode)) {
+      return true;
+    }
+
+    const now = Date.now();
+    ws.driverOtps = (ws.driverOtps || []).filter((item) => item.expiresAt > now);
+    return ws.driverOtps.some(
+      (item) =>
+        (item.vehicleId === 'ANY' || item.vehicleId === vid) &&
+        constantTimeMatch(cleanOtp, item.code)
+    );
+  }
+
+  // ---- Fleet Operations (Scoped to clientId) ----
+
+  listVehicles(clientId) {
+    const ws = this.requireWorkspace(clientId);
+    const now = Date.now();
+    return Object.values(ws.vehicles).map((v) => {
       const lastSeenMs = v.lastLocation ? Date.parse(v.lastLocation.timestamp) : 0;
       const ageSec = lastSeenMs ? Math.max(0, Math.round((now - lastSeenMs) / 1000)) : null;
       let connectionStatus = 'never_seen';
@@ -240,13 +367,15 @@ class TrackingStore {
     });
   }
 
-  getVehicle(id) {
-    return this.state.vehicles[id] || null;
+  getVehicle(clientId, id) {
+    const ws = this.requireWorkspace(clientId);
+    return ws.vehicles[id] || null;
   }
 
-  createOrUpdateVehicle(payload, existingId = null) {
+  createOrUpdateVehicle(clientId, payload, existingId = null) {
+    const ws = this.requireWorkspace(clientId);
     const id = existingId || (payload.id ? String(payload.id).trim() : generateId('veh'));
-    const existing = this.state.vehicles[id];
+    const existing = ws.vehicles[id];
     const type = VEHICLE_TYPES.has(payload.type)
       ? payload.type
       : existing?.type || 'cutter';
@@ -261,7 +390,7 @@ class TrackingStore {
       type,
       driverName: String(payload.driverName ?? existing?.driverName ?? '').trim(),
       driverPhone: String(payload.driverPhone ?? existing?.driverPhone ?? '').trim(),
-      pairingCode: existing?.pairingCode || generatePairingCode(),
+      pairingCode: existing?.pairingCode || generateNumericOtp(),
       loadStatus,
       isSimulated: Boolean(payload.isSimulated ?? existing?.isSimulated ?? false),
       createdAt: existing?.createdAt || new Date().toISOString(),
@@ -271,34 +400,32 @@ class TrackingStore {
       totalDistanceMeters: existing?.totalDistanceMeters || 0,
     };
 
-    this.state.vehicles[id] = vehicle;
-    if (!this.state.history[id]) {
-      this.state.history[id] = [];
+    ws.vehicles[id] = vehicle;
+    if (!ws.history[id]) {
+      ws.history[id] = [];
     }
     this._scheduleSave();
     return vehicle;
   }
 
-  deleteVehicle(id) {
-    if (!this.state.vehicles[id]) return false;
-    delete this.state.vehicles[id];
-    delete this.state.history[id];
+  deleteVehicle(clientId, id) {
+    const ws = this.requireWorkspace(clientId);
+    if (!ws.vehicles[id]) return false;
+    delete ws.vehicles[id];
+    delete ws.history[id];
     this._scheduleSave();
     return true;
   }
 
-  /**
-   * Auto-registers a vehicle when an Android driver app sends a ping with a new vehicleId,
-   * or updates driver metadata if provided.
-   */
-  ensureVehicleForPing(ping) {
+  ensureVehicleForPing(clientId, ping) {
+    const ws = this.requireWorkspace(clientId);
     const vehicleId = String(ping.vehicleId || '').trim();
     if (!vehicleId) {
       throw new Error('vehicleId is required');
     }
-    let vehicle = this.state.vehicles[vehicleId];
+    let vehicle = ws.vehicles[vehicleId];
     if (!vehicle) {
-      vehicle = this.createOrUpdateVehicle({
+      vehicle = this.createOrUpdateVehicle(clientId, {
         id: vehicleId,
         name: ping.vehicleName || vehicleId,
         type: ping.vehicleType || 'cutter',
@@ -329,14 +456,15 @@ class TrackingStore {
     return vehicle;
   }
 
-  ingestPoint(rawPoint) {
+  ingestPoint(clientId, rawPoint) {
+    const ws = this.requireWorkspace(clientId);
     const lat = Number(rawPoint.lat);
     const lng = Number(rawPoint.lng);
     if (!isValidCoord(lat, lng)) {
       throw new Error('Invalid lat/lng coordinates');
     }
 
-    const vehicle = this.ensureVehicleForPing(rawPoint);
+    const vehicle = this.ensureVehicleForPing(clientId, rawPoint);
     const tsMs = rawPoint.timestamp ? Date.parse(rawPoint.timestamp) : Date.now();
     const timestamp = Number.isFinite(tsMs) ? new Date(tsMs).toISOString() : new Date().toISOString();
 
@@ -362,7 +490,7 @@ class TrackingStore {
       timestamp,
     };
 
-    const hist = this.state.history[vehicle.id] || [];
+    const hist = ws.history[vehicle.id] || [];
     const lastHist = hist[hist.length - 1];
     if (lastHist && lastHist.timestamp === point.timestamp) {
       return { vehicle, point, newAlerts: [] };
@@ -380,7 +508,7 @@ class TrackingStore {
     if (hist.length > MAX_HISTORY_PER_VEHICLE) {
       hist.splice(0, hist.length - MAX_HISTORY_PER_VEHICLE);
     }
-    this.state.history[vehicle.id] = hist;
+    ws.history[vehicle.id] = hist;
 
     const currentLastMs = vehicle.lastLocation ? Date.parse(vehicle.lastLocation.timestamp) : 0;
     const newAlerts = [];
@@ -391,13 +519,13 @@ class TrackingStore {
 
       const insideIds = [];
       const prevInside = new Set(vehicle.geofenceIds || []);
-      for (const gf of this.state.geofences) {
+      for (const gf of ws.geofences) {
         const d = haversineMeters(point.lat, point.lng, gf.lat, gf.lng);
         if (d <= gf.radiusMeters) {
           insideIds.push(gf.id);
           if (!prevInside.has(gf.id)) {
             newAlerts.push(
-              this._addAlert({
+              this._addAlert(ws, {
                 level: 'info',
                 kind: 'geofence_enter',
                 vehicleId: vehicle.id,
@@ -409,7 +537,7 @@ class TrackingStore {
           }
         } else if (prevInside.has(gf.id)) {
           newAlerts.push(
-            this._addAlert({
+            this._addAlert(ws, {
               level: 'info',
               kind: 'geofence_exit',
               vehicleId: vehicle.id,
@@ -425,7 +553,7 @@ class TrackingStore {
       const speedLimit = OVERSPEED_KMH[vehicle.type] || 65;
       if (point.speedKmh > speedLimit) {
         newAlerts.push(
-          this._addAlert({
+          this._addAlert(ws, {
             level: 'warning',
             kind: 'overspeed',
             vehicleId: vehicle.id,
@@ -438,7 +566,7 @@ class TrackingStore {
 
       if (point.batteryPct !== null && point.batteryPct <= 15) {
         newAlerts.push(
-          this._addAlert({
+          this._addAlert(ws, {
             level: 'warning',
             kind: 'low_battery',
             vehicleId: vehicle.id,
@@ -454,7 +582,7 @@ class TrackingStore {
     return { vehicle, point, newAlerts };
   }
 
-  ingestBatch(points) {
+  ingestBatch(clientId, points) {
     if (!Array.isArray(points)) {
       throw new Error('points array is required');
     }
@@ -466,13 +594,14 @@ class TrackingStore {
 
     const results = [];
     for (const p of sorted) {
-      results.push(this.ingestPoint(p));
+      results.push(this.ingestPoint(clientId, p));
     }
     return results;
   }
 
-  getHistory(vehicleId, limit = 300, sinceIso = null) {
-    const list = this.state.history[vehicleId] || [];
+  getHistory(clientId, vehicleId, limit = 300, sinceIso = null) {
+    const ws = this.requireWorkspace(clientId);
+    const list = ws.history[vehicleId] || [];
     let filtered = list;
     if (sinceIso) {
       const sinceMs = Date.parse(sinceIso);
@@ -484,11 +613,12 @@ class TrackingStore {
     return filtered.slice(-n);
   }
 
-  listGeofences() {
-    return this.state.geofences;
+  listGeofences(clientId) {
+    return this.requireWorkspace(clientId).geofences;
   }
 
-  createGeofence(payload) {
+  createGeofence(clientId, payload) {
+    const ws = this.requireWorkspace(clientId);
     const lat = Number(payload.lat);
     const lng = Number(payload.lng);
     const radiusMeters = Math.max(50, Math.min(10000, Number(payload.radiusMeters) || 300));
@@ -504,24 +634,26 @@ class TrackingStore {
       radiusMeters,
       createdAt: new Date().toISOString(),
     };
-    this.state.geofences.push(gf);
+    ws.geofences.push(gf);
     this._scheduleSave();
     return gf;
   }
 
-  deleteGeofence(id) {
-    const idx = this.state.geofences.findIndex((g) => g.id === id);
+  deleteGeofence(clientId, id) {
+    const ws = this.requireWorkspace(clientId);
+    const idx = ws.geofences.findIndex((g) => g.id === id);
     if (idx === -1) return false;
-    this.state.geofences.splice(idx, 1);
+    ws.geofences.splice(idx, 1);
     this._scheduleSave();
     return true;
   }
 
-  listTrips() {
-    return this.state.trips;
+  listTrips(clientId) {
+    return this.requireWorkspace(clientId).trips;
   }
 
-  createTrip(payload) {
+  createTrip(clientId, payload) {
+    const ws = this.requireWorkspace(clientId);
     const trip = {
       id: generateId('trip'),
       vehicleId: String(payload.vehicleId || ''),
@@ -534,33 +666,33 @@ class TrackingStore {
       startedAt: payload.startedAt || new Date().toISOString(),
       completedAt: payload.completedAt || null,
     };
-    this.state.trips.unshift(trip);
-    if (this.state.trips.length > MAX_TRIPS) {
-      this.state.trips.length = MAX_TRIPS;
+    ws.trips.unshift(trip);
+    if (ws.trips.length > MAX_TRIPS) {
+      ws.trips.length = MAX_TRIPS;
     }
     this._scheduleSave();
     return trip;
   }
 
-  listAlerts(limit = 50) {
-    return this.state.alerts.slice(0, limit);
+  listAlerts(clientId, limit = 50) {
+    return this.requireWorkspace(clientId).alerts.slice(0, limit);
   }
 
-  _addAlert(alert) {
+  _addAlert(ws, alert) {
     const full = {
       id: generateId('alt'),
       ...alert,
     };
-    const recentDup = this.state.alerts.find(
+    const recentDup = ws.alerts.find(
       (a) =>
         a.kind === full.kind &&
         a.vehicleId === full.vehicleId &&
         Math.abs(Date.parse(full.timestamp) - Date.parse(a.timestamp)) < 60000
     );
     if (recentDup) return null;
-    this.state.alerts.unshift(full);
-    if (this.state.alerts.length > MAX_ALERTS) {
-      this.state.alerts.length = MAX_ALERTS;
+    ws.alerts.unshift(full);
+    if (ws.alerts.length > MAX_ALERTS) {
+      ws.alerts.length = MAX_ALERTS;
     }
     return full;
   }

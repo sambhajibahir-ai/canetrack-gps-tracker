@@ -4,6 +4,9 @@ import android.content.Context
 
 data class DriverConfig(
     val serverUrl: String,
+    val clientId: String,
+    val driverOtp: String,
+    val authToken: String,
     val vehicleId: String,
     val vehicleName: String,
     val vehicleType: String,
@@ -19,6 +22,9 @@ class TrackingPrefs(context: Context) {
     fun load(): DriverConfig {
         return DriverConfig(
             serverUrl = prefs.getString("server_url", "https://canetrack-gps-tracker.vercel.app") ?: "https://canetrack-gps-tracker.vercel.app",
+            clientId = prefs.getString("client_id", "DEMO") ?: "DEMO",
+            driverOtp = prefs.getString("driver_otp", "123456") ?: "123456",
+            authToken = prefs.getString("auth_token", "") ?: "",
             vehicleId = prefs.getString("vehicle_id", "CUTTER-01") ?: "CUTTER-01",
             vehicleName = prefs.getString("vehicle_name", "Sugarcane Cutter #1") ?: "Sugarcane Cutter #1",
             vehicleType = prefs.getString("vehicle_type", "cutter") ?: "cutter",
@@ -32,6 +38,9 @@ class TrackingPrefs(context: Context) {
     fun save(config: DriverConfig) {
         prefs.edit()
             .putString("server_url", config.serverUrl.trim().trimEnd('/'))
+            .putString("client_id", config.clientId.trim().uppercase())
+            .putString("driver_otp", config.driverOtp.trim())
+            .putString("auth_token", config.authToken.trim())
             .putString("vehicle_id", config.vehicleId.trim())
             .putString("vehicle_name", config.vehicleName.trim())
             .putString("vehicle_type", config.vehicleType)
@@ -40,6 +49,10 @@ class TrackingPrefs(context: Context) {
             .putString("load_status", config.loadStatus)
             .putBoolean("tracking_active", config.trackingActive)
             .apply()
+    }
+
+    fun setAuthToken(token: String) {
+        prefs.edit().putString("auth_token", token).apply()
     }
 
     fun setTrackingActive(active: Boolean) {

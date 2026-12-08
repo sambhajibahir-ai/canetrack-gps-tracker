@@ -106,53 +106,75 @@ class FleetSimulator {
     this.store = store;
     this.onUpdate = onUpdate;
     this.serverless = Boolean(options.serverless || process.env.VERCEL);
-    this.timer = null;
+    this.timers = new Map();
   }
 
-  get running() {
-    return Boolean(this.store.state.simulatorRunning);
+  isRunning(clientId) {
+    const ws = this.store.getWorkspace(clientId);
+    return Boolean(ws?.simulatorRunning);
   }
 
-  _getActors() {
-    if (!Array.isArray(this.store.state.simulatorActors)) {
-      this.store.state.simulatorActors = defaultActors();
+  _getActors(ws) {
+    if (!Array.isArray(ws.simulatorActors)) {
+      ws.simulatorActors = defaultActors();
     }
-    return this.store.state.simulatorActors;
+    return ws.simulatorActors;
   }
 
-  start() {
-    this.store.state.simulatorRunning = true;
-    this.step();
-    if (!this.serverless && !this.timer) {
-      this.timer = setInterval(() => this.step(), 2500);
+  start(clientId) {
+    const ws = this.store.requireWorkspace(clientId);
+    ws.simulatorRunning = true;
+    this.step(ws.clientId);
+    if (!this.serverless && !this.timers.has(ws.clientId)) {
+      const t = setInterval(() => {
+        if (!this.isRunning(ws.clientId)) {
+          this.stop(ws.clientId);
+          return;
+        }
+        this.step(ws.clientId);
+      }, 2500);
+      this.timers.set(ws.clientId, t);
     }
   }
 
-  stop() {
-    this.store.state.simulatorRunning = false;
-    if (this.timer) {
-      clearInterval(this.timer);
-      this.timer = null;
+  stop(clientId) {
+    const ws = this.store.getWorkspace(clientId);
+    if (ws) {
+      ws.simulatorRunning = false;
+      this.store._scheduleSave();
     }
-    this.store._scheduleSave();
+    const timer = this.timers.get(clientId);
+    if (timer) {
+      clearInterval(timer);
+      this.timers.delete(clientId);
+    }
   }
 
-  stepIfDue(minIntervalMs = 2000) {
-    if (!this.running) return false;
+  stopAll() {
+    for (const timer of this.timers.values()) {
+      clearInterval(timer);
+    }
+    this.timers.clear();
+  }
+
+  stepIfDue(clientId, minIntervalMs = 2000) {
+    const ws = this.store.getWorkspace(clientId);
+    if (!ws || !ws.simulatorRunning) return false;
     const now = Date.now();
-    if (now - (this.store.state.simulatorLastStepMs || 0) < minIntervalMs) {
+    if (now - (ws.simulatorLastStepMs || 0) < minIntervalMs) {
       return false;
     }
-    this.step();
+    this.step(ws.clientId);
     return true;
   }
 
-  step() {
-    this.store.state.simulatorTick = (this.store.state.simulatorTick || 0) + 1;
-    this.store.state.simulatorLastStepMs = Date.now();
-    const tickCount = this.store.state.simulatorTick;
+  step(clientId) {
+    const ws = this.store.requireWorkspace(clientId);
+    ws.simulatorTick = (ws.simulatorTick || 0) + 1;
+    ws.simulatorLastStepMs = Date.now();
+    const tickCount = ws.simulatorTick;
     const nowIso = new Date().toISOString();
-    const actors = this._getActors();
+    const actors = this._getActors(ws);
 
     for (const actor of actors) {
       let lat = 0;
@@ -203,7 +225,7 @@ class FleetSimulator {
         heading = actor.dir > 0 ? 132 : 312;
       }
 
-      const result = this.store.ingestPoint({
+      const result = this.store.ingestPoint(ws.clientId, {
         vehicleId: actor.vehicleId,
         vehicleName: actor.vehicleName,
         plateNumber: actor.plateNumber,
@@ -222,7 +244,7 @@ class FleetSimulator {
       });
 
       if (this.onUpdate) {
-        this.onUpdate(result);
+        this.onUpdate(ws.clientId, result);
       }
     }
 

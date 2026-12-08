@@ -1,9 +1,11 @@
 (() => {
   'use strict';
 
-  const STORAGE_CFG = 'canetrack_driver_cfg_v1';
-  const STORAGE_QUEUE = 'canetrack_offline_queue_v1';
+  const STORAGE_CFG = 'canetrack_driver_cfg_v2';
+  const STORAGE_QUEUE = 'canetrack_offline_queue_v2';
 
+  const clientIdEl = document.getElementById('clientId');
+  const driverOtpEl = document.getElementById('driverOtp');
   const vehicleIdEl = document.getElementById('vehicleId');
   const vehicleTypeEl = document.getElementById('vehicleType');
   const vehicleNameEl = document.getElementById('vehicleName');
@@ -22,17 +24,23 @@
   let currentLoadStatus = 'idle';
   let lastCoords = null;
   let flushing = false;
+  let driverToken = null;
 
   function loadConfig() {
     try {
       const cfg = JSON.parse(localStorage.getItem(STORAGE_CFG) || '{}');
+      clientIdEl.value = cfg.clientId || 'DEMO';
+      driverOtpEl.value = cfg.driverOtp || '123456';
       vehicleIdEl.value = cfg.vehicleId || 'CUTTER-01';
       vehicleTypeEl.value = cfg.vehicleType || 'cutter';
       vehicleNameEl.value = cfg.vehicleName || 'Sugarcane Cutter #1';
       driverNameEl.value = cfg.driverName || 'Driver';
       plateNumberEl.value = cfg.plateNumber || '';
       currentLoadStatus = cfg.loadStatus || 'idle';
+      driverToken = cfg.driverToken || null;
     } catch {
+      clientIdEl.value = 'DEMO';
+      driverOtpEl.value = '123456';
       vehicleIdEl.value = 'CUTTER-01';
     }
     syncLoadButtons();
@@ -42,12 +50,15 @@
     localStorage.setItem(
       STORAGE_CFG,
       JSON.stringify({
+        clientId: clientIdEl.value.trim().toUpperCase(),
+        driverOtp: driverOtpEl.value.trim(),
         vehicleId: vehicleIdEl.value.trim(),
         vehicleType: vehicleTypeEl.value,
         vehicleName: vehicleNameEl.value.trim(),
         driverName: driverNameEl.value.trim(),
         plateNumber: plateNumberEl.value.trim(),
         loadStatus: currentLoadStatus,
+        driverToken,
       })
     );
   }
@@ -71,6 +82,24 @@
     const trimmed = q.slice(-500);
     localStorage.setItem(STORAGE_QUEUE, JSON.stringify(trimmed));
     queueBadge.textContent = `Queue: ${trimmed.length}`;
+  }
+
+  async function ensureDriverAuth() {
+    const clientId = clientIdEl.value.trim().toUpperCase() || 'DEMO';
+    const vehicleId = vehicleIdEl.value.trim() || 'DRIVER-PHONE';
+    const otp = driverOtpEl.value.trim();
+    const res = await fetch('/api/auth/driver-login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clientId, vehicleId, otp }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Invalid Client Code or Driver OTP');
+    }
+    driverToken = data.token;
+    saveConfig();
+    return driverToken;
   }
 
   async function getBatteryPct() {
@@ -128,11 +157,25 @@
     if (queue.length === 0) return;
     flushing = true;
     try {
+      const headers = { 'Content-Type': 'application/json' };
+      if (driverToken) {
+        headers.Authorization = `Bearer ${driverToken}`;
+      }
       const res = await fetch('/api/tracking/batch', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ points: queue }),
+        headers,
+        body: JSON.stringify({
+          clientId: clientIdEl.value.trim().toUpperCase() || 'DEMO',
+          otp: driverOtpEl.value.trim(),
+          points: queue,
+        }),
       });
+      if (res.status === 401) {
+        driverToken = null;
+        saveConfig();
+        statusSub.textContent = 'Invalid Client Code or Driver OTP';
+        return;
+      }
       if (res.ok) {
         setQueue([]);
         document.getElementById('statSent').textContent = new Date().toLocaleTimeString();
@@ -166,7 +209,14 @@
       alert('Geolocation is not supported in this browser.');
       return;
     }
-    saveConfig();
+    try {
+      await ensureDriverAuth();
+    } catch (err) {
+      statusSub.textContent = err.message;
+      alert(err.message);
+      return;
+    }
+
     await requestWakeLock();
 
     statusBanner.classList.add('active');
@@ -210,8 +260,13 @@
     else stopTracking();
   });
 
-  btnManualPing.addEventListener('click', () => {
-    saveConfig();
+  btnManualPing.addEventListener('click', async () => {
+    try {
+      await ensureDriverAuth();
+    } catch (err) {
+      statusSub.textContent = err.message;
+      return;
+    }
     if (!navigator.geolocation) return;
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
@@ -238,8 +293,11 @@
     }
   });
 
-  [vehicleIdEl, vehicleTypeEl, vehicleNameEl, driverNameEl, plateNumberEl].forEach((el) => {
-    el.addEventListener('change', saveConfig);
+  [clientIdEl, driverOtpEl, vehicleIdEl, vehicleTypeEl, vehicleNameEl, driverNameEl, plateNumberEl].forEach((el) => {
+    el.addEventListener('change', () => {
+      driverToken = null;
+      saveConfig();
+    });
   });
 
   window.addEventListener('online', flushQueue);

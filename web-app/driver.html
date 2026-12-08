@@ -187,6 +187,16 @@
     </div>
 
     <div class="card">
+      <div class="row">
+        <label>
+          Client Code
+          <input type="text" id="clientId" placeholder="e.g. PATIL-FARM or DEMO" />
+        </label>
+        <label>
+          Driver 6-Digit OTP
+          <input type="text" id="driverOtp" inputmode="numeric" maxlength="6" placeholder="e.g. 123456" />
+        </label>
+      </div>
       <label>
         Vehicle ID (must match Owner Dashboard)
         <input type="text" id="vehicleId" placeholder="e.g. CUTTER-01 or TRUCK-01" />
@@ -257,13 +267,6 @@
       Android APK from the <code>android-app/</code> project. On mobile browsers, keep this page open
       (Screen Wake Lock will keep it awake during tracking).
     </p>
-
-    <footer class="card" style="gap:4px;font-size:11px;color:#94a3b8;text-align:center;">
-      <strong style="color:#f1f5f9;">ATB Software</strong>
-      <span>Ivy Estate, Wagholi, Pune, Maharashtra 412207</span>
-      <span><a href="https://atbsoftware.in" target="_blank" rel="noopener" style="color:#10b981;text-decoration:none;">atbsoftware.in</a> &bull; <a href="mailto:support@atbsoftware.in" style="color:#10b981;text-decoration:none;">support@atbsoftware.in</a></span>
-      <span style="color:#cbd5e1;">&copy; 2026 ATB Software. All rights reserved.</span>
-    </footer>
   </div>
 
   <script src="/driver.js"></script>

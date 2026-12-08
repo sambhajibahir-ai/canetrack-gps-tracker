@@ -17,7 +17,12 @@
     returning_empty: 'Returning Empty',
   };
 
+  const AUTH_STORAGE_KEY = 'canetrack_owner_auth_v1';
+
   const state = {
+    token: null,
+    clientId: null,
+    clientName: null,
     vehicles: new Map(),
     geofences: [],
     alerts: [],
@@ -26,6 +31,7 @@
     selectedId: null,
     showTrail: true,
     simulatorRunning: false,
+    serverless: false,
     useLeaflet: typeof window.L !== 'undefined',
   };
 
@@ -39,6 +45,8 @@
   const detailCard = document.getElementById('detailCard');
   const alertsListEl = document.getElementById('alertsList');
   const alertCountEl = document.getElementById('alertCount');
+  const clientBadgeEl = document.getElementById('clientBadge');
+  const authOverlayEl = document.getElementById('authOverlay');
 
   // Map setup
   let map = null;
@@ -319,7 +327,10 @@
     if (!state.showTrail || !vehicleId) return;
 
     try {
-      const res = await fetch(`/api/vehicles/${encodeURIComponent(vehicleId)}/history?limit=250`);
+      const res = await apiFetch(
+        `/api/vehicles/${encodeURIComponent(vehicleId)}/history?limit=250`
+      );
+      if (!res.ok) return;
       const data = await res.json();
       const latlngs = (data.points || []).map((p) => [p.lat, p.lng]);
       if (latlngs.length > 1) {
@@ -366,7 +377,9 @@
       ? `${loc.lat.toFixed(5)}, ${loc.lng.toFixed(5)}`
       : 'Waiting GPS';
     document.getElementById('detailLastSeen').textContent = formatTimeAgo(loc?.timestamp);
-    document.getElementById('detailVehicleId').textContent = v.id;
+    document.getElementById('detailVehicleId').textContent = `${state.clientId || 'DEMO'} • ${v.id} • OTP: ${
+      v.pairingCode || '------'
+    }`;
 
     detailCard.classList.remove('hidden');
   }
@@ -449,14 +462,35 @@
 
   document.getElementById('btnCopyId').addEventListener('click', async () => {
     if (!state.selectedId) return;
+    const v = state.vehicles.get(state.selectedId);
+    const copyText = `Client: ${state.clientId || 'DEMO'} | Vehicle: ${state.selectedId} | OTP: ${
+      v?.pairingCode || ''
+    }`;
     try {
-      await navigator.clipboard.writeText(state.selectedId);
+      await navigator.clipboard.writeText(copyText);
       document.getElementById('btnCopyId').textContent = 'Copied!';
       setTimeout(() => {
-        document.getElementById('btnCopyId').textContent = 'Copy ID';
+        document.getElementById('btnCopyId').textContent = 'Copy';
       }, 1400);
     } catch {
       // ignore clipboard restrictions
+    }
+  });
+
+  document.getElementById('btnRotateVehOtp').addEventListener('click', async () => {
+    if (!state.selectedId) return;
+    const res = await apiFetch('/api/auth/driver-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ vehicleId: state.selectedId }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      const v = state.vehicles.get(state.selectedId);
+      if (v) {
+        v.pairingCode = data.otp;
+        renderDetailCard();
+      }
     }
   });
 
@@ -470,7 +504,7 @@
 
   document.getElementById('btnDeleteVehicle').addEventListener('click', async () => {
     if (!state.selectedId) return;
-    await fetch(`/api/vehicles/${encodeURIComponent(state.selectedId)}`, {
+    await apiFetch(`/api/vehicles/${encodeURIComponent(state.selectedId)}`, {
       method: 'DELETE',
     });
     state.vehicles.delete(state.selectedId);
@@ -480,7 +514,8 @@
 
   btnToggleSim.addEventListener('click', async () => {
     const endpoint = state.simulatorRunning ? '/api/simulator/stop' : '/api/simulator/start';
-    const res = await fetch(endpoint, { method: 'POST' });
+    const res = await apiFetch(endpoint, { method: 'POST' });
+    if (!res.ok) return;
     const data = await res.json();
     state.simulatorRunning = Boolean(data.running);
     updateSimulatorButton();
@@ -511,11 +546,43 @@
     openModal('geofenceModal');
   });
 
+  document.getElementById('btnAccessModal').addEventListener('click', () => {
+    document.getElementById('accessClientLabel').textContent = `${state.clientId || 'DEMO'} (${
+      state.clientName || 'Workspace'
+    })`;
+    openModal('accessModal');
+  });
+
+  document.getElementById('btnGenDriverOtp').addEventListener('click', async () => {
+    const res = await apiFetch('/api/auth/driver-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ vehicleId: 'ANY' }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      document.getElementById('generatedDriverOtp').textContent = data.otp;
+    }
+  });
+
+  document.getElementById('btnGenOwnerOtp').addEventListener('click', async () => {
+    const res = await apiFetch('/api/auth/owner-otp', { method: 'POST' });
+    if (res.ok) {
+      const data = await res.json();
+      document.getElementById('generatedOwnerOtp').textContent = data.otp;
+    }
+  });
+
+  document.getElementById('btnSignOut').addEventListener('click', () => {
+    closeModal('accessModal');
+    signOut();
+  });
+
   document.getElementById('vehicleForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const form = e.target;
     const payload = Object.fromEntries(new FormData(form).entries());
-    const res = await fetch('/api/vehicles', {
+    const res = await apiFetch('/api/vehicles', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -537,7 +604,7 @@
     e.preventDefault();
     const form = e.target;
     const payload = Object.fromEntries(new FormData(form).entries());
-    const res = await fetch('/api/geofences', {
+    const res = await apiFetch('/api/geofences', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -550,6 +617,63 @@
       renderGeofences();
     }
   });
+
+  // ---- Auth & Live Sync ----
+  let activeEventSource = null;
+  let pollInterval = null;
+
+  function stopLiveSync() {
+    if (activeEventSource) {
+      activeEventSource.close();
+      activeEventSource = null;
+    }
+    if (pollInterval) {
+      clearInterval(pollInterval);
+      pollInterval = null;
+    }
+  }
+
+  function saveAuthSession(token, client) {
+    state.token = token;
+    state.clientId = client.clientId;
+    state.clientName = client.clientName;
+    localStorage.setItem(
+      AUTH_STORAGE_KEY,
+      JSON.stringify({ token, clientId: client.clientId, clientName: client.clientName })
+    );
+    clientBadgeEl.textContent = client.clientId;
+    authOverlayEl.classList.add('hidden');
+  }
+
+  function signOut() {
+    stopLiveSync();
+    state.token = null;
+    state.clientId = null;
+    state.clientName = null;
+    state.vehicles.clear();
+    state.geofences = [];
+    state.alerts = [];
+    state.selectedId = null;
+    hasFittedInitialBounds = false;
+    localStorage.removeItem(AUTH_STORAGE_KEY);
+    clientBadgeEl.textContent = 'LOCKED';
+    streamBadge.classList.remove('connected');
+    streamText.textContent = 'Sign in required';
+    renderAll();
+    authOverlayEl.classList.remove('hidden');
+  }
+
+  async function apiFetch(url, options = {}) {
+    const headers = { ...(options.headers || {}) };
+    if (state.token) {
+      headers.Authorization = `Bearer ${state.token}`;
+    }
+    const res = await fetch(url, { ...options, headers });
+    if (res.status === 401) {
+      signOut();
+    }
+    return res;
+  }
 
   function applySnapshot(data) {
     state.vehicles.clear();
@@ -566,8 +690,9 @@
   }
 
   async function fetchSnapshot() {
+    if (!state.token) return;
     try {
-      const res = await fetch('/api/snapshot');
+      const res = await apiFetch('/api/snapshot');
       if (!res.ok) throw new Error('Snapshot failed');
       const data = await res.json();
       streamBadge.classList.add('connected');
@@ -581,7 +706,10 @@
 
   // Real-time SSE connection (local) or Snapshot polling (Vercel serverless)
   function connectStream() {
-    const es = new EventSource('/api/tracking/stream');
+    stopLiveSync();
+    if (!state.token) return;
+    const es = new EventSource(`/api/tracking/stream?token=${encodeURIComponent(state.token)}`);
+    activeEventSource = es;
 
     es.onopen = () => {
       streamBadge.classList.add('connected');
@@ -640,7 +768,9 @@
     });
   }
 
-  async function initLiveSync() {
+  async function startLiveSync() {
+    stopLiveSync();
+    if (!state.token) return;
     try {
       const res = await fetch('/api/health');
       if (res.ok) {
@@ -653,17 +783,111 @@
 
     if (state.serverless) {
       await fetchSnapshot();
-      setInterval(fetchSnapshot, 2500);
+      pollInterval = setInterval(fetchSnapshot, 2500);
     } else {
       connectStream();
     }
   }
 
+  // Auth Overlay Events
+  const authTabs = document.getElementById('authTabs');
+  const loginForm = document.getElementById('loginForm');
+  const registerForm = document.getElementById('registerForm');
+  const loginError = document.getElementById('loginError');
+  const registerError = document.getElementById('registerError');
+
+  authTabs.addEventListener('click', (e) => {
+    const btn = e.target.closest('.tab');
+    if (!btn) return;
+    authTabs.querySelectorAll('.tab').forEach((t) => t.classList.remove('active'));
+    btn.classList.add('active');
+    const mode = btn.dataset.mode;
+    loginForm.classList.toggle('hidden', mode !== 'login');
+    registerForm.classList.toggle('hidden', mode !== 'register');
+    loginError.classList.add('hidden');
+    registerError.classList.add('hidden');
+  });
+
+  async function loginWithCredentials(clientId, secret) {
+    loginError.classList.add('hidden');
+    const isOtp = /^\d{6}$/.test(secret.trim());
+    const payload = isOtp
+      ? { clientId, otp: secret.trim(), password: secret }
+      : { clientId, password: secret };
+    const res = await fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      loginError.textContent = data.error || 'Invalid credentials';
+      loginError.classList.remove('hidden');
+      return false;
+    }
+    saveAuthSession(data.token, data.client);
+    await startLiveSync();
+    return true;
+  }
+
+  loginForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const formData = new FormData(loginForm);
+    await loginWithCredentials(formData.get('clientId'), formData.get('secret'));
+  });
+
+  document.getElementById('btnDemoLogin').addEventListener('click', async () => {
+    await loginWithCredentials('DEMO', 'demo123');
+  });
+
+  registerForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    registerError.classList.add('hidden');
+    const payload = Object.fromEntries(new FormData(registerForm).entries());
+    const res = await fetch('/api/auth/register-client', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      registerError.textContent = data.error || 'Could not create client workspace';
+      registerError.classList.remove('hidden');
+      return;
+    }
+    registerForm.reset();
+    saveAuthSession(data.token, data.client);
+    await startLiveSync();
+  });
+
+  async function restoreSession() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(AUTH_STORAGE_KEY) || 'null');
+      if (saved && saved.token) {
+        state.token = saved.token;
+        const res = await fetch('/api/auth/me', {
+          headers: { Authorization: `Bearer ${saved.token}` },
+        });
+        if (res.ok) {
+          const me = await res.json();
+          saveAuthSession(saved.token, me);
+          await startLiveSync();
+          return;
+        }
+      }
+    } catch {
+      // ignore invalid saved session
+    }
+    signOut();
+  }
+
   // Refresh relative timestamps every 15s
   setInterval(() => {
-    renderVehicleList();
-    renderDetailCard();
+    if (state.token) {
+      renderVehicleList();
+      renderDetailCard();
+    }
   }, 15000);
 
-  initLiveSync();
+  restoreSession();
 })();

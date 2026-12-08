@@ -170,11 +170,20 @@ class LocationTrackingService : Service(), LocationListener {
 
     private fun startSyncLoop() {
         if (syncExecutor != null) return
-        val cfg = prefs.load()
         syncExecutor = Executors.newSingleThreadScheduledExecutor().apply {
             execute {
+                val cfg = prefs.load()
+                val token = cfg.authToken.ifBlank {
+                    ApiClient.driverLogin(cfg.serverUrl, cfg.clientId, cfg.vehicleId, cfg.driverOtp).orEmpty()
+                }
+                if (token.isNotBlank()) {
+                    prefs.setAuthToken(token)
+                }
                 ApiClient.registerDevice(
                     serverUrl = cfg.serverUrl,
+                    clientId = cfg.clientId,
+                    otp = cfg.driverOtp,
+                    authToken = token,
                     vehicleId = cfg.vehicleId,
                     vehicleName = cfg.vehicleName,
                     vehicleType = cfg.vehicleType,
@@ -221,16 +230,29 @@ class LocationTrackingService : Service(), LocationListener {
 
     private fun flushQueue() {
         val cfg = prefs.load()
+        var token = cfg.authToken
+        if (token.isBlank()) {
+            token = ApiClient.driverLogin(cfg.serverUrl, cfg.clientId, cfg.vehicleId, cfg.driverOtp).orEmpty()
+            if (token.isNotBlank()) {
+                prefs.setAuthToken(token)
+            }
+        }
         while (true) {
             val batch = queueDb.peekBatch(50)
             if (batch.isEmpty()) break
-            val ok = ApiClient.sendBatch(cfg.serverUrl, batch.map { it.payloadJson })
+            val ok = ApiClient.sendBatch(
+                serverUrl = cfg.serverUrl,
+                clientId = cfg.clientId,
+                otp = cfg.driverOtp,
+                authToken = token,
+                pointJsonStrings = batch.map { it.payloadJson }
+            )
             if (ok) {
                 queueDb.deleteIds(batch.map { it.rowId })
                 val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
                 lastSyncText = "Synced ${timeFmt.format(Date())}"
             } else {
-                lastSyncText = "Offline (buffered)"
+                lastSyncText = "Offline / Auth Check"
                 break
             }
         }

@@ -50,6 +50,7 @@
       </div>
 
       <div class="topbar-actions">
+        <span class="client-badge" id="clientBadge" title="Active Client Workspace">DEMO</span>
         <span class="stream-badge" id="streamBadge" title="Live telemetry stream status">
           <span class="dot"></span>
           <span id="streamText">Connecting...</span>
@@ -62,6 +63,9 @@
         </button>
         <button class="btn btn-primary" id="btnAddVehicle" type="button">
           + Add Vehicle
+        </button>
+        <button class="btn btn-secondary" id="btnAccessModal" type="button">
+          Access &amp; OTP
         </button>
         <a class="btn btn-outline" href="/driver" target="_blank" rel="noopener">
           Driver Phone App
@@ -99,14 +103,9 @@
           <div class="legal-brand">
             <img src="/atb-logo.svg" alt="ATB Software" width="20" height="20" />
             <strong>ATB Software</strong>
-          </div>
-          <p>Ivy Estate, Wagholi, Pune, Maharashtra 412207</p>
-          <p>
+            <span>&bull;</span>
             <a href="https://atbsoftware.in" target="_blank" rel="noopener">atbsoftware.in</a>
-            &bull;
-            <a href="mailto:support@atbsoftware.in">support@atbsoftware.in</a>
-          </p>
-          <p class="copyright">&copy; 2026 ATB Software. All rights reserved.</p>
+          </div>
         </footer>
       </aside>
 
@@ -163,10 +162,13 @@
 
           <div class="pairing-box">
             <div>
-              <span class="pairing-label">Android Driver App Vehicle ID</span>
-              <code id="detailVehicleId">VEH-01</code>
+              <span class="pairing-label">Driver App Pairing (Client • Vehicle ID • OTP)</span>
+              <code id="detailVehicleId">DEMO • VEH-01 • 123456</code>
             </div>
-            <button class="btn btn-small btn-secondary" id="btnCopyId" type="button">Copy ID</button>
+            <div style="display:flex;gap:6px;">
+              <button class="btn btn-small btn-secondary" id="btnRotateVehOtp" type="button">New OTP</button>
+              <button class="btn btn-small btn-secondary" id="btnCopyId" type="button">Copy</button>
+            </div>
           </div>
 
           <div class="detail-actions">
@@ -284,6 +286,96 @@
           <button class="btn btn-primary" type="submit">Create Zone</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Client Access / Login Overlay -->
+  <div class="modal-backdrop" id="authOverlay">
+    <div class="modal auth-modal">
+      <div class="modal-header">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <img src="/atb-logo.svg" alt="ATB Software" width="32" height="32" />
+          <div>
+            <h3>CaneTrack Client Access</h3>
+            <span class="muted">ATB Software • Password or 6-digit OTP</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="auth-tabs" id="authTabs">
+        <button class="tab active" data-mode="login" type="button">Sign In</button>
+        <button class="tab" data-mode="register" type="button">New Client Setup</button>
+      </div>
+
+      <form id="loginForm" class="modal-form">
+        <label>
+          Client Code
+          <input type="text" name="clientId" id="loginClientId" required placeholder="e.g. PATIL-FARM or DEMO" />
+        </label>
+        <label>
+          Owner Password or 6-Digit OTP
+          <input type="password" name="secret" id="loginSecret" required placeholder="Enter password or 6-digit OTP" />
+        </label>
+        <p class="auth-error hidden" id="loginError"></p>
+        <button class="btn btn-primary" type="submit">Unlock Fleet Dashboard</button>
+        <button class="btn btn-secondary" id="btnDemoLogin" type="button">
+          Open Demo Fleet (DEMO / demo123)
+        </button>
+      </form>
+
+      <form id="registerForm" class="modal-form hidden">
+        <label>
+          Choose Client Code (2–32 chars, letters/numbers/-)
+          <input type="text" name="clientId" required placeholder="e.g. PATIL-FARM" />
+        </label>
+        <label>
+          Owner / Farm Name
+          <input type="text" name="clientName" required placeholder="e.g. Patil Sugarcane Fleet" />
+        </label>
+        <label>
+          Set Owner Password (min 4 chars)
+          <input type="password" name="password" required minlength="4" placeholder="Create access password" />
+        </label>
+        <p class="auth-error hidden" id="registerError"></p>
+        <button class="btn btn-primary" type="submit">Create Client Workspace</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Access & OTP Manager Modal -->
+  <div class="modal-backdrop hidden" id="accessModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>Client Access &amp; OTP Codes</h3>
+        <button class="icon-btn" data-close="accessModal" type="button">&times;</button>
+      </div>
+      <div class="modal-form">
+        <div class="pairing-box">
+          <div>
+            <span class="pairing-label">Active Client Workspace</span>
+            <code id="accessClientLabel">DEMO</code>
+          </div>
+          <button class="btn btn-small btn-danger" id="btnSignOut" type="button">Sign Out</button>
+        </div>
+
+        <div class="otp-box">
+          <div>
+            <strong>Driver Pairing OTP (24h)</strong>
+            <p class="hint">Share Client Code + this 6-digit OTP with any driver phone.</p>
+            <code class="otp-code" id="generatedDriverOtp">------</code>
+          </div>
+          <button class="btn btn-small btn-primary" id="btnGenDriverOtp" type="button">Generate Driver OTP</button>
+        </div>
+
+        <div class="otp-box">
+          <div>
+            <strong>Owner Login OTP (15 min, 1-time)</strong>
+            <p class="hint">Use once to sign into this dashboard from another device.</p>
+            <code class="otp-code" id="generatedOwnerOtp">------</code>
+          </div>
+          <button class="btn btn-small btn-secondary" id="btnGenOwnerOtp" type="button">Generate Owner OTP</button>
+        </div>
+      </div>
     </div>
   </div>
 

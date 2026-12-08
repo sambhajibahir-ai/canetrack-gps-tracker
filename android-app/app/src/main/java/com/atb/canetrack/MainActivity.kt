@@ -32,6 +32,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var queueDb: OfflineQueueDb
 
     private lateinit var etServerUrl: EditText
+    private lateinit var etClientId: EditText
+    private lateinit var etDriverOtp: EditText
     private lateinit var etVehicleId: EditText
     private lateinit var etVehicleName: EditText
     private lateinit var spVehicleType: Spinner
@@ -111,6 +113,8 @@ class MainActivity : AppCompatActivity() {
         queueDb = OfflineQueueDb(this)
 
         etServerUrl = findViewById(R.id.etServerUrl)
+        etClientId = findViewById(R.id.etClientId)
+        etDriverOtp = findViewById(R.id.etDriverOtp)
         etVehicleId = findViewById(R.id.etVehicleId)
         etVehicleName = findViewById(R.id.etVehicleName)
         spVehicleType = findViewById(R.id.spVehicleType)
@@ -185,6 +189,8 @@ class MainActivity : AppCompatActivity() {
     private fun loadSavedConfig() {
         val cfg = prefs.load()
         etServerUrl.setText(cfg.serverUrl)
+        etClientId.setText(cfg.clientId)
+        etDriverOtp.setText(cfg.driverOtp)
         etVehicleId.setText(cfg.vehicleId)
         etVehicleName.setText(cfg.vehicleName)
         etDriverName.setText(cfg.driverName)
@@ -199,9 +205,18 @@ class MainActivity : AppCompatActivity() {
 
     private fun saveCurrentConfig() {
         val current = prefs.load()
+        val newClientId = etClientId.text.toString().ifBlank { "DEMO" }.trim().uppercase()
+        val newOtp = etDriverOtp.text.toString().trim()
+        val newVehicleId = etVehicleId.text.toString().ifBlank { "CUTTER-01" }.trim()
+        val credsChanged = newClientId != current.clientId ||
+            newOtp != current.driverOtp ||
+            newVehicleId != current.vehicleId
         val config = DriverConfig(
             serverUrl = etServerUrl.text.toString(),
-            vehicleId = etVehicleId.text.toString().ifBlank { "CUTTER-01" },
+            clientId = newClientId,
+            driverOtp = newOtp,
+            authToken = if (credsChanged) "" else current.authToken,
+            vehicleId = newVehicleId,
             vehicleName = etVehicleName.text.toString().ifBlank { "Sugarcane Machine" },
             vehicleType = vehicleTypeValues.getOrElse(spVehicleType.selectedItemPosition) { "cutter" },
             driverName = etDriverName.text.toString().ifBlank { "Driver" },

@@ -6,6 +6,7 @@ const path = require('path');
 const { URL } = require('url');
 const { TrackingStore } = require('./store');
 const { FleetSimulator } = require('./simulator');
+const { normalizeClientId, signToken, verifyToken } = require('./auth');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -87,6 +88,15 @@ function serveStaticFile(res, webDir, relPath) {
   });
 }
 
+function extractBearerToken(req, url) {
+  const authHeader = req.headers.authorization || '';
+  if (authHeader.startsWith('Bearer ')) {
+    return authHeader.slice(7).trim();
+  }
+  const queryToken = url.searchParams.get('token');
+  return queryToken ? queryToken.trim() : null;
+}
+
 function createApp(options = {}) {
   const isServerless = Boolean(options.serverless || process.env.VERCEL);
   const defaultDataFile = isServerless
@@ -96,12 +106,13 @@ function createApp(options = {}) {
   const webDir = options.webDir || path.join(__dirname, '..', '..', 'web-app');
 
   const store = new TrackingStore(dataFile, { serverless: isServerless });
-  const sseClients = new Set();
+  const sseClients = new Map(); // res -> clientId
 
-  function broadcast(eventName, payload) {
+  function broadcast(clientId, eventName, payload) {
     if (sseClients.size === 0) return;
     const msg = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
-    for (const clientRes of sseClients) {
+    for (const [clientRes, cid] of sseClients.entries()) {
+      if (cid !== clientId) continue;
       try {
         clientRes.write(msg);
       } catch {
@@ -110,8 +121,8 @@ function createApp(options = {}) {
     }
   }
 
-  function handlePointIngested({ vehicle, point, newAlerts }) {
-    broadcast('location', {
+  function handlePointIngested(clientId, { vehicle, point, newAlerts }) {
+    broadcast(clientId, 'location', {
       vehicleId: vehicle.id,
       vehicle: {
         ...vehicle,
@@ -122,7 +133,7 @@ function createApp(options = {}) {
     });
     for (const alert of newAlerts) {
       if (alert) {
-        broadcast('alert', alert);
+        broadcast(clientId, 'alert', alert);
       }
     }
   }
@@ -131,15 +142,18 @@ function createApp(options = {}) {
     serverless: isServerless,
   });
 
-  // Restore local simulator loop if previously running in non-serverless mode
-  if (!isServerless && store.state.simulatorRunning) {
-    simulator.start();
+  if (!isServerless) {
+    for (const ws of Object.values(store.state.workspaces)) {
+      if (ws.simulatorRunning) {
+        simulator.start(ws.clientId);
+      }
+    }
   }
 
   let heartbeatInterval = null;
   if (!isServerless) {
     heartbeatInterval = setInterval(() => {
-      for (const clientRes of sseClients) {
+      for (const clientRes of sseClients.keys()) {
         try {
           clientRes.write(': ping\n\n');
         } catch {
@@ -148,6 +162,40 @@ function createApp(options = {}) {
       }
     }, 20000);
     heartbeatInterval.unref();
+  }
+
+  function requireOwner(req, url) {
+    const token = extractBearerToken(req, url);
+    const claims = verifyToken(token, store.getAuthSecret());
+    if (!claims || claims.role !== 'owner' || !claims.clientId) {
+      throw Object.assign(new Error('Owner authentication required'), { statusCode: 401 });
+    }
+    store.requireWorkspace(claims.clientId);
+    return claims;
+  }
+
+  function authenticateTelemetry(req, url, body) {
+    const token = extractBearerToken(req, url);
+    if (token) {
+      const claims = verifyToken(token, store.getAuthSecret());
+      if (claims && (claims.role === 'owner' || claims.role === 'driver') && claims.clientId) {
+        store.requireWorkspace(claims.clientId);
+        return claims;
+      }
+    }
+
+    const clientIdRaw = body?.clientId;
+    const otp = body?.otp;
+    if (clientIdRaw && otp) {
+      const clientId = normalizeClientId(clientIdRaw);
+      const vehicleId =
+        body.vehicleId || (Array.isArray(body.points) ? body.points[0]?.vehicleId : '') || '';
+      if (store.verifyDriverOtp(clientId, vehicleId, otp)) {
+        return { role: 'driver', clientId, vehicleId };
+      }
+    }
+
+    throw Object.assign(new Error('Invalid or missing Client Code / Driver OTP'), { statusCode: 401 });
   }
 
   async function handleRequest(req, res) {
@@ -193,29 +241,172 @@ function createApp(options = {}) {
             : isServerless
               ? 'ephemeral_tmp'
               : 'local_file',
-          vehiclesCount: Object.keys(store.state.vehicles).length,
-          simulatorRunning: simulator.running,
+          workspacesCount: Object.keys(store.state.workspaces).length,
           serverTime: new Date().toISOString(),
         });
         return;
       }
 
-      // Full snapshot (used by serverless polling and initial loads)
-      if (req.method === 'GET' && pathname === '/api/snapshot') {
-        if (isServerless && simulator.running) {
-          simulator.stepIfDue(2000);
-          await store.saveIfDirty();
+      // ---- Auth Endpoints ----
+      if (req.method === 'POST' && pathname === '/api/auth/register-client') {
+        const body = await readJsonBody(req);
+        const client = store.registerClient({
+          clientId: body.clientId,
+          clientName: body.clientName,
+          password: body.password,
+        });
+        await store.saveIfDirty();
+        const token = signToken(
+          { role: 'owner', clientId: client.clientId, clientName: client.clientName },
+          store.getAuthSecret()
+        );
+        sendJson(res, 201, { token, client });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/auth/login') {
+        const body = await readJsonBody(req);
+        const client = store.authenticateOwner({
+          clientId: body.clientId,
+          password: body.password,
+          otp: body.otp,
+        });
+        await store.saveIfDirty();
+        const token = signToken(
+          { role: 'owner', clientId: client.clientId, clientName: client.clientName },
+          store.getAuthSecret()
+        );
+        sendJson(res, 200, { token, client });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/auth/driver-login') {
+        const body = await readJsonBody(req);
+        const clientId = normalizeClientId(body.clientId);
+        const vehicleId = String(body.vehicleId || '').trim();
+        const otp = String(body.otp || '').trim();
+        if (!vehicleId) {
+          sendJson(res, 400, { error: 'vehicleId is required' });
+          return;
         }
+        if (!store.verifyDriverOtp(clientId, vehicleId, otp)) {
+          sendJson(res, 401, { error: 'Invalid Client Code or Driver OTP' });
+          return;
+        }
+        const token = signToken(
+          { role: 'driver', clientId, vehicleId },
+          store.getAuthSecret(),
+          30 * 24 * 3600
+        );
+        sendJson(res, 200, { token, clientId, vehicleId });
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === '/api/auth/me') {
+        const claims = requireOwner(req, url);
+        const ws = store.requireWorkspace(claims.clientId);
         sendJson(res, 200, {
-          vehicles: store.listVehicles(),
-          geofences: store.listGeofences(),
-          alerts: store.listAlerts(30),
-          simulatorRunning: simulator.running,
+          clientId: ws.clientId,
+          clientName: ws.clientName,
+          role: claims.role,
         });
         return;
       }
 
-      // SSE Stream (long-lived locally; single snapshot + retry hint in serverless)
+      if (req.method === 'POST' && pathname === '/api/auth/owner-otp') {
+        const claims = requireOwner(req, url);
+        const result = store.generateOwnerOtp(claims.clientId);
+        await store.saveIfDirty();
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/auth/driver-otp') {
+        const claims = requireOwner(req, url);
+        const body = await readJsonBody(req);
+        const result = store.generateDriverOtp(claims.clientId, body.vehicleId || 'ANY');
+        await store.saveIfDirty();
+        broadcast(claims.clientId, 'vehicles', {
+          vehicles: store.listVehicles(claims.clientId),
+        });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      // ---- Telemetry Ingestion (Driver Token / Owner Token / Client+OTP) ----
+      if (req.method === 'POST' && pathname === '/api/vehicles/register-device') {
+        const body = await readJsonBody(req);
+        const claims = authenticateTelemetry(req, url, body);
+        if (!body.vehicleId) {
+          sendJson(res, 400, { error: 'vehicleId is required' });
+          return;
+        }
+        const vehicle = store.createOrUpdateVehicle(
+          claims.clientId,
+          body,
+          String(body.vehicleId).trim()
+        );
+        await store.saveIfDirty();
+        broadcast(claims.clientId, 'vehicles', {
+          vehicles: store.listVehicles(claims.clientId),
+        });
+        sendJson(res, 200, { vehicle });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/tracking/ping') {
+        const body = await readJsonBody(req);
+        const claims = authenticateTelemetry(req, url, body);
+        const result = store.ingestPoint(claims.clientId, body);
+        await store.saveIfDirty();
+        handlePointIngested(claims.clientId, result);
+        sendJson(res, 200, {
+          ok: true,
+          clientId: claims.clientId,
+          vehicleId: result.vehicle.id,
+          timestamp: result.point.timestamp,
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/tracking/batch') {
+        const body = await readJsonBody(req);
+        const claims = authenticateTelemetry(req, url, body);
+        const points = Array.isArray(body) ? body : body.points;
+        const results = store.ingestBatch(claims.clientId, points);
+        await store.saveIfDirty();
+        if (results.length > 0) {
+          handlePointIngested(claims.clientId, results[results.length - 1]);
+        }
+        sendJson(res, 200, {
+          ok: true,
+          clientId: claims.clientId,
+          ingested: results.length,
+        });
+        return;
+      }
+
+      // ---- Owner-Scoped Fleet Endpoints ----
+      const owner = requireOwner(req, url);
+      const clientId = owner.clientId;
+
+      if (req.method === 'GET' && pathname === '/api/snapshot') {
+        if (isServerless && simulator.isRunning(clientId)) {
+          simulator.stepIfDue(clientId, 2000);
+          await store.saveIfDirty();
+        }
+        const ws = store.requireWorkspace(clientId);
+        sendJson(res, 200, {
+          clientId: ws.clientId,
+          clientName: ws.clientName,
+          vehicles: store.listVehicles(clientId),
+          geofences: store.listGeofences(clientId),
+          alerts: store.listAlerts(clientId, 30),
+          simulatorRunning: simulator.isRunning(clientId),
+        });
+        return;
+      }
+
       if (req.method === 'GET' && pathname === '/api/tracking/stream') {
         res.writeHead(200, {
           'Content-Type': 'text/event-stream; charset=utf-8',
@@ -223,54 +414,43 @@ function createApp(options = {}) {
           Connection: isServerless ? 'close' : 'keep-alive',
           'Access-Control-Allow-Origin': '*',
         });
-        if (isServerless && simulator.running) {
-          simulator.stepIfDue(2000);
+        if (isServerless && simulator.isRunning(clientId)) {
+          simulator.stepIfDue(clientId, 2000);
           await store.saveIfDirty();
         }
+        const ws = store.requireWorkspace(clientId);
         res.write(
           `retry: 2500\nevent: snapshot\ndata: ${JSON.stringify({
-            vehicles: store.listVehicles(),
-            geofences: store.listGeofences(),
-            alerts: store.listAlerts(30),
-            simulatorRunning: simulator.running,
+            clientId: ws.clientId,
+            clientName: ws.clientName,
+            vehicles: store.listVehicles(clientId),
+            geofences: store.listGeofences(clientId),
+            alerts: store.listAlerts(clientId, 30),
+            simulatorRunning: simulator.isRunning(clientId),
           })}\n\n`
         );
         if (isServerless) {
           res.end();
           return;
         }
-        sseClients.add(res);
+        sseClients.set(res, clientId);
         req.on('close', () => {
           sseClients.delete(res);
         });
         return;
       }
 
-      // Vehicles
       if (req.method === 'GET' && pathname === '/api/vehicles') {
-        sendJson(res, 200, { vehicles: store.listVehicles() });
+        sendJson(res, 200, { vehicles: store.listVehicles(clientId) });
         return;
       }
 
       if (req.method === 'POST' && pathname === '/api/vehicles') {
         const body = await readJsonBody(req);
-        const vehicle = store.createOrUpdateVehicle(body);
+        const vehicle = store.createOrUpdateVehicle(clientId, body);
         await store.saveIfDirty();
-        broadcast('vehicles', { vehicles: store.listVehicles() });
+        broadcast(clientId, 'vehicles', { vehicles: store.listVehicles(clientId) });
         sendJson(res, 201, { vehicle });
-        return;
-      }
-
-      if (req.method === 'POST' && pathname === '/api/vehicles/register-device') {
-        const body = await readJsonBody(req);
-        if (!body.vehicleId) {
-          sendJson(res, 400, { error: 'vehicleId is required' });
-          return;
-        }
-        const vehicle = store.createOrUpdateVehicle(body, String(body.vehicleId).trim());
-        await store.saveIfDirty();
-        broadcast('vehicles', { vehicles: store.listVehicles() });
-        sendJson(res, 200, { vehicle });
         return;
       }
 
@@ -281,7 +461,7 @@ function createApp(options = {}) {
         const since = url.searchParams.get('since');
         sendJson(res, 200, {
           vehicleId: id,
-          points: store.getHistory(id, limit, since),
+          points: store.getHistory(clientId, id, limit, since),
         });
         return;
       }
@@ -290,127 +470,94 @@ function createApp(options = {}) {
       if (vehicleMatch) {
         const id = decodeURIComponent(vehicleMatch[1]);
         if (req.method === 'PATCH') {
-          if (!store.getVehicle(id)) {
+          if (!store.getVehicle(clientId, id)) {
             sendJson(res, 404, { error: 'Vehicle not found' });
             return;
           }
           const body = await readJsonBody(req);
-          const vehicle = store.createOrUpdateVehicle(body, id);
+          const vehicle = store.createOrUpdateVehicle(clientId, body, id);
           await store.saveIfDirty();
-          broadcast('vehicles', { vehicles: store.listVehicles() });
+          broadcast(clientId, 'vehicles', { vehicles: store.listVehicles(clientId) });
           sendJson(res, 200, { vehicle });
           return;
         }
         if (req.method === 'DELETE') {
-          const ok = store.deleteVehicle(id);
+          const ok = store.deleteVehicle(clientId, id);
           if (!ok) {
             sendJson(res, 404, { error: 'Vehicle not found' });
             return;
           }
           await store.saveIfDirty();
-          broadcast('vehicles', { vehicles: store.listVehicles() });
+          broadcast(clientId, 'vehicles', { vehicles: store.listVehicles(clientId) });
           sendJson(res, 200, { deleted: true });
           return;
         }
       }
 
-      // Telemetry Ingestion
-      if (req.method === 'POST' && pathname === '/api/tracking/ping') {
-        const body = await readJsonBody(req);
-        const result = store.ingestPoint(body);
-        await store.saveIfDirty();
-        handlePointIngested(result);
-        sendJson(res, 200, {
-          ok: true,
-          vehicleId: result.vehicle.id,
-          timestamp: result.point.timestamp,
-        });
-        return;
-      }
-
-      if (req.method === 'POST' && pathname === '/api/tracking/batch') {
-        const body = await readJsonBody(req);
-        const points = Array.isArray(body) ? body : body.points;
-        const results = store.ingestBatch(points);
-        await store.saveIfDirty();
-        if (results.length > 0) {
-          handlePointIngested(results[results.length - 1]);
-        }
-        sendJson(res, 200, {
-          ok: true,
-          ingested: results.length,
-        });
-        return;
-      }
-
-      // Geofences
       if (req.method === 'GET' && pathname === '/api/geofences') {
-        sendJson(res, 200, { geofences: store.listGeofences() });
+        sendJson(res, 200, { geofences: store.listGeofences(clientId) });
         return;
       }
 
       if (req.method === 'POST' && pathname === '/api/geofences') {
         const body = await readJsonBody(req);
-        const geofence = store.createGeofence(body);
+        const geofence = store.createGeofence(clientId, body);
         await store.saveIfDirty();
-        broadcast('geofences', { geofences: store.listGeofences() });
+        broadcast(clientId, 'geofences', { geofences: store.listGeofences(clientId) });
         sendJson(res, 201, { geofence });
         return;
       }
 
       const gfMatch = pathname.match(/^\/api\/geofences\/([^/]+)$/);
       if (req.method === 'DELETE' && gfMatch) {
-        const ok = store.deleteGeofence(decodeURIComponent(gfMatch[1]));
+        const ok = store.deleteGeofence(clientId, decodeURIComponent(gfMatch[1]));
         if (!ok) {
           sendJson(res, 404, { error: 'Geofence not found' });
           return;
         }
         await store.saveIfDirty();
-        broadcast('geofences', { geofences: store.listGeofences() });
+        broadcast(clientId, 'geofences', { geofences: store.listGeofences(clientId) });
         sendJson(res, 200, { deleted: true });
         return;
       }
 
-      // Trips
       if (req.method === 'GET' && pathname === '/api/trips') {
-        sendJson(res, 200, { trips: store.listTrips() });
+        sendJson(res, 200, { trips: store.listTrips(clientId) });
         return;
       }
 
       if (req.method === 'POST' && pathname === '/api/trips') {
         const body = await readJsonBody(req);
-        const trip = store.createTrip(body);
+        const trip = store.createTrip(clientId, body);
         await store.saveIfDirty();
-        broadcast('trip', trip);
+        broadcast(clientId, 'trip', trip);
         sendJson(res, 201, { trip });
         return;
       }
 
-      // Alerts
       if (req.method === 'GET' && pathname === '/api/alerts') {
         const limit = Number(url.searchParams.get('limit')) || 50;
-        sendJson(res, 200, { alerts: store.listAlerts(limit) });
+        sendJson(res, 200, { alerts: store.listAlerts(clientId, limit) });
         return;
       }
 
-      // Simulator Controls
       if (req.method === 'GET' && pathname === '/api/simulator/status') {
-        sendJson(res, 200, { running: simulator.running });
+        sendJson(res, 200, { running: simulator.isRunning(clientId) });
         return;
       }
 
       if (req.method === 'POST' && pathname === '/api/simulator/start') {
-        simulator.start();
+        simulator.start(clientId);
         await store.saveIfDirty();
-        broadcast('simulator', { running: true });
+        broadcast(clientId, 'simulator', { running: true });
         sendJson(res, 200, { running: true });
         return;
       }
 
       if (req.method === 'POST' && pathname === '/api/simulator/stop') {
-        simulator.stop();
+        simulator.stop(clientId);
         await store.saveIfDirty();
-        broadcast('simulator', { running: false });
+        broadcast(clientId, 'simulator', { running: false });
         sendJson(res, 200, { running: false });
         return;
       }
@@ -425,15 +572,12 @@ function createApp(options = {}) {
   const server = http.createServer(handleRequest);
 
   function close() {
-    if (simulator.timer) {
-      clearInterval(simulator.timer);
-      simulator.timer = null;
-    }
+    simulator.stopAll();
     if (heartbeatInterval) {
       clearInterval(heartbeatInterval);
       heartbeatInterval = null;
     }
-    for (const clientRes of sseClients) {
+    for (const clientRes of sseClients.keys()) {
       try {
         clientRes.end();
       } catch {
