@@ -295,3 +295,121 @@ test('demo fleet simulator and vercel serverless handler work with client auth',
     await new Promise((resolve) => srv.close(resolve));
   }
 });
+
+test('admin console password gate manages clients, passwords, suspension, OTPs, and vehicles', async () => {
+  const { baseUrl, cleanup } = await startTestServer();
+  try {
+    // 1. Admin UI page served
+    const adminPage = await fetch(`${baseUrl}/admin`);
+    assert.equal(adminPage.status, 200);
+    const adminHtml = await adminPage.text();
+    assert.match(adminHtml, /ATB Software Admin Login/);
+
+    // 2. Wrong password & unauthenticated access rejected
+    const unauthAdmin = await fetch(`${baseUrl}/api/admin/overview`);
+    assert.equal(unauthAdmin.status, 401);
+
+    const badLogin = await fetch(`${baseUrl}/api/admin/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'wrong-password' }),
+    });
+    assert.equal(badLogin.status, 401);
+
+    // 3. Correct Admin password login (ATB-123456789)
+    const loginRes = await fetch(`${baseUrl}/api/admin/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'ATB-123456789' }),
+    });
+    assert.equal(loginRes.status, 200);
+    const { token: adminToken } = await loginRes.json();
+
+    // 4. Create a new client workspace via Admin
+    const createClientRes = await fetch(`${baseUrl}/api/admin/clients`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({
+        clientId: 'SHINDE-CANE',
+        clientName: 'Shinde Harvesters',
+        password: 'old-password',
+        contactPhone: '+91 98230 55555',
+      }),
+    });
+    assert.equal(createClientRes.status, 201);
+
+    // 5. Reset client password via Admin and verify new password works
+    const resetPwdRes = await fetch(`${baseUrl}/api/admin/clients/SHINDE-CANE`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({ password: 'new-password-99' }),
+    });
+    assert.equal(resetPwdRes.status, 200);
+
+    const ownerLoginNew = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clientId: 'SHINDE-CANE', password: 'new-password-99' }),
+    });
+    assert.equal(ownerLoginNew.status, 200);
+
+    // 6. Admin adds a vehicle, toggles GPS, and generates OTPs for SHINDE-CANE
+    const addVehRes = await fetch(`${baseUrl}/api/admin/clients/SHINDE-CANE/vehicles`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({ id: 'CUTTER-09', name: 'Harvester 9', type: 'cutter' }),
+    });
+    assert.equal(addVehRes.status, 201);
+
+    const gpsStopRes = await fetch(
+      `${baseUrl}/api/admin/clients/SHINDE-CANE/vehicles/CUTTER-09/gps-control`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ gpsEnabled: false }),
+      }
+    );
+    assert.equal(gpsStopRes.status, 200);
+    const gpsStopJson = await gpsStopRes.json();
+    assert.equal(gpsStopJson.vehicle.gpsEnabled, false);
+
+    // 7. Suspend client -> Owner login blocked with 403
+    const suspendRes = await fetch(`${baseUrl}/api/admin/clients/SHINDE-CANE`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({ active: false }),
+    });
+    assert.equal(suspendRes.status, 200);
+
+    const suspendedLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clientId: 'SHINDE-CANE', password: 'new-password-99' }),
+    });
+    assert.equal(suspendedLogin.status, 403);
+
+    // 8. Delete client workspace
+    const delClientRes = await fetch(`${baseUrl}/api/admin/clients/SHINDE-CANE`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(delClientRes.status, 200);
+  } finally {
+    await cleanup();
+  }
+});

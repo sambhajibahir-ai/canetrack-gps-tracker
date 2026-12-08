@@ -83,3 +83,10 @@ This project includes `vercel.json` and `api/index.js` so you can deploy directl
   - Use **Access & OTP** in the top bar to generate a **6-digit Owner Login OTP** (15-min single-use) or a **6-digit Driver Pairing OTP** (24h).
 - **Driver Apps (`/driver` and `android-app/`)**:
   - Drivers enter the **Client Code**, **Vehicle ID**, and the **6-digit Driver OTP** shown on the Owner Dashboard (for `DEMO`, the standing driver OTP is `123456`).
+
+---
+
+## 6. Super-Admin Console (`/admin`)
+
+- Open `/admin` (e.g. `https://canetrack-gps-tracker.vercel.app/admin`) and unlock with the Admin Password (`ATB-123456789`, or configure `ADMIN_PASSWORD` in environment variables).
+- From `/admin`, ATB Software administrators can create clients, reset owner passwords, suspend or reactivate client accounts, generate 6-digit Owner & Driver OTPs, inspect/add/remove client vehicles, remotely start/stop vehicle GPS, or open any client's Owner Map.

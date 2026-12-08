@@ -59,11 +59,14 @@ function generateId(prefix) {
   return `${prefix}_${crypto.randomBytes(4).toString('hex')}`;
 }
 
-function createWorkspace(clientId, clientName, passwordHash) {
+function createWorkspace(clientId, clientName, passwordHash, extra = {}) {
   return {
     clientId,
     clientName: String(clientName || clientId).trim(),
     passwordHash,
+    active: extra.active !== undefined ? Boolean(extra.active) : true,
+    contactPhone: String(extra.contactPhone || '').trim(),
+    notes: String(extra.notes || '').trim(),
     createdAt: new Date().toISOString(),
     ownerOtps: [],
     driverOtps: [],
@@ -249,24 +252,103 @@ class TrackingStore {
     return this.state.workspaces[id] || null;
   }
 
-  requireWorkspace(clientId) {
+  requireWorkspace(clientId, options = {}) {
     const ws = this.getWorkspace(clientId);
     if (!ws) {
       throw Object.assign(new Error('Unknown Client Code'), { statusCode: 404 });
     }
+    if (!options.allowSuspended && ws.active === false) {
+      throw Object.assign(new Error('Client workspace is suspended by Admin'), {
+        statusCode: 403,
+      });
+    }
     return ws;
   }
 
-  registerClient({ clientId, clientName, password }) {
+  listClients() {
+    const now = Date.now();
+    return Object.values(this.state.workspaces).map((ws) => {
+      const vehicles = Object.values(ws.vehicles || {});
+      const onlineCount = vehicles.filter((v) => {
+        const ts = v.lastLocation ? Date.parse(v.lastLocation.timestamp) : 0;
+        return ts && now - ts <= 60000;
+      }).length;
+      return {
+        clientId: ws.clientId,
+        clientName: ws.clientName,
+        active: ws.active !== false,
+        contactPhone: ws.contactPhone || '',
+        notes: ws.notes || '',
+        createdAt: ws.createdAt,
+        vehiclesCount: vehicles.length,
+        onlineCount,
+        geofencesCount: (ws.geofences || []).length,
+        alertsCount: (ws.alerts || []).length,
+        simulatorRunning: Boolean(ws.simulatorRunning),
+      };
+    });
+  }
+
+  registerClient({ clientId, clientName, password, contactPhone, notes, active }) {
     const id = normalizeClientId(clientId);
     if (this.state.workspaces[id]) {
       throw Object.assign(new Error(`Client Code "${id}" is already registered`), { statusCode: 409 });
     }
     const passwordHash = hashPassword(password);
-    const ws = createWorkspace(id, clientName || id, passwordHash);
+    const ws = createWorkspace(id, clientName || id, passwordHash, {
+      contactPhone,
+      notes,
+      active,
+    });
     this.state.workspaces[id] = ws;
     this._scheduleSave();
-    return { clientId: ws.clientId, clientName: ws.clientName };
+    return {
+      clientId: ws.clientId,
+      clientName: ws.clientName,
+      active: ws.active,
+      contactPhone: ws.contactPhone,
+      notes: ws.notes,
+    };
+  }
+
+  updateClient(clientId, payload) {
+    const ws = this.requireWorkspace(clientId, { allowSuspended: true });
+    if (payload.clientName !== undefined && String(payload.clientName).trim()) {
+      ws.clientName = String(payload.clientName).trim();
+    }
+    if (payload.password !== undefined && String(payload.password).length > 0) {
+      ws.passwordHash = hashPassword(payload.password);
+    }
+    if (payload.active !== undefined) {
+      ws.active = Boolean(payload.active);
+    }
+    if (payload.contactPhone !== undefined) {
+      ws.contactPhone = String(payload.contactPhone).trim();
+    }
+    if (payload.notes !== undefined) {
+      ws.notes = String(payload.notes).trim();
+    }
+    this._scheduleSave();
+    return {
+      clientId: ws.clientId,
+      clientName: ws.clientName,
+      active: ws.active !== false,
+      contactPhone: ws.contactPhone || '',
+      notes: ws.notes || '',
+    };
+  }
+
+  deleteClient(clientId) {
+    const id = normalizeClientId(clientId);
+    if (id === 'DEMO') {
+      throw Object.assign(new Error('DEMO workspace cannot be deleted'), { statusCode: 400 });
+    }
+    if (!this.state.workspaces[id]) {
+      return false;
+    }
+    delete this.state.workspaces[id];
+    this._scheduleSave();
+    return true;
   }
 
   authenticateOwner({ clientId, password, otp }) {
@@ -274,6 +356,11 @@ class TrackingStore {
     const ws = this.state.workspaces[id];
     if (!ws) {
       throw Object.assign(new Error('Invalid Client Code or credentials'), { statusCode: 401 });
+    }
+    if (ws.active === false) {
+      throw Object.assign(new Error('Client workspace is suspended by Admin'), {
+        statusCode: 403,
+      });
     }
     if (password && verifyPassword(password, ws.passwordHash)) {
       return { clientId: ws.clientId, clientName: ws.clientName };

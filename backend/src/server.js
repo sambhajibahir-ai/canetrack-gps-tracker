@@ -6,7 +6,14 @@ const path = require('path');
 const { URL } = require('url');
 const { TrackingStore } = require('./store');
 const { FleetSimulator } = require('./simulator');
-const { normalizeClientId, signToken, verifyToken } = require('./auth');
+const {
+  normalizeClientId,
+  signToken,
+  verifyToken,
+  constantTimeMatch,
+} = require('./auth');
+
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'ATB-123456789';
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -175,6 +182,15 @@ function createApp(options = {}) {
     return claims;
   }
 
+  function requireAdmin(req, url) {
+    const token = extractBearerToken(req, url);
+    const claims = verifyToken(token, store.getAuthSecret());
+    if (!claims || claims.role !== 'admin') {
+      throw Object.assign(new Error('Admin authentication required'), { statusCode: 401 });
+    }
+    return claims;
+  }
+
   function authenticateTelemetry(req, url, body) {
     const token = extractBearerToken(req, url);
     if (token) {
@@ -224,6 +240,10 @@ function createApp(options = {}) {
           serveStaticFile(res, webDir, 'driver.html');
           return;
         }
+        if (pathname === '/admin' || pathname === '/admin/') {
+          serveStaticFile(res, webDir, 'admin.html');
+          return;
+        }
         serveStaticFile(res, webDir, pathname.replace(/^\/+/, ''));
         return;
       }
@@ -245,6 +265,176 @@ function createApp(options = {}) {
           workspacesCount: Object.keys(store.state.workspaces).length,
           serverTime: new Date().toISOString(),
         });
+        return;
+      }
+
+      // ---- Super Admin Endpoints ----
+      if (req.method === 'POST' && pathname === '/api/admin/login') {
+        const body = await readJsonBody(req);
+        if (!constantTimeMatch(String(body.password || ''), ADMIN_PASSWORD)) {
+          sendJson(res, 401, { error: 'Invalid Admin password' });
+          return;
+        }
+        const token = signToken(
+          { role: 'admin', user: 'atb-admin' },
+          store.getAuthSecret(),
+          12 * 3600
+        );
+        sendJson(res, 200, { token, role: 'admin' });
+        return;
+      }
+
+      if (pathname.startsWith('/api/admin/')) {
+        requireAdmin(req, url);
+
+        if (req.method === 'GET' && pathname === '/api/admin/overview') {
+          sendJson(res, 200, {
+            clients: store.listClients(),
+            serverless: isServerless,
+            persistence: store.redis
+              ? 'redis'
+              : isServerless
+                ? 'ephemeral_tmp'
+                : 'local_file',
+            serverTime: new Date().toISOString(),
+          });
+          return;
+        }
+
+        if (req.method === 'POST' && pathname === '/api/admin/clients') {
+          const body = await readJsonBody(req);
+          const client = store.registerClient({
+            clientId: body.clientId,
+            clientName: body.clientName,
+            password: body.password,
+            contactPhone: body.contactPhone,
+            notes: body.notes,
+            active: body.active !== undefined ? Boolean(body.active) : true,
+          });
+          await store.saveIfDirty();
+          sendJson(res, 201, { client });
+          return;
+        }
+
+        const adminVehGpsMatch = pathname.match(
+          /^\/api\/admin\/clients\/([^/]+)\/vehicles\/([^/]+)\/gps-control$/
+        );
+        if (req.method === 'POST' && adminVehGpsMatch) {
+          const cid = normalizeClientId(decodeURIComponent(adminVehGpsMatch[1]));
+          const vid = decodeURIComponent(adminVehGpsMatch[2]);
+          const body = await readJsonBody(req);
+          const enabled =
+            typeof body.gpsEnabled === 'boolean'
+              ? body.gpsEnabled
+              : String(body.command || '').toLowerCase() !== 'stop';
+          const { vehicle, alert } = store.setVehicleGpsEnabled(cid, vid, enabled);
+          await store.saveIfDirty();
+          broadcast(cid, 'vehicles', { vehicles: store.listVehicles(cid) });
+          if (alert) broadcast(cid, 'alert', alert);
+          sendJson(res, 200, { vehicle });
+          return;
+        }
+
+        const adminVehItemMatch = pathname.match(
+          /^\/api\/admin\/clients\/([^/]+)\/vehicles\/([^/]+)$/
+        );
+        if (req.method === 'DELETE' && adminVehItemMatch) {
+          const cid = normalizeClientId(decodeURIComponent(adminVehItemMatch[1]));
+          const vid = decodeURIComponent(adminVehItemMatch[2]);
+          const ok = store.deleteVehicle(cid, vid);
+          if (!ok) {
+            sendJson(res, 404, { error: 'Vehicle not found' });
+            return;
+          }
+          await store.saveIfDirty();
+          broadcast(cid, 'vehicles', { vehicles: store.listVehicles(cid) });
+          sendJson(res, 200, { deleted: true });
+          return;
+        }
+
+        const adminVehListMatch = pathname.match(/^\/api\/admin\/clients\/([^/]+)\/vehicles$/);
+        if (adminVehListMatch) {
+          const cid = normalizeClientId(decodeURIComponent(adminVehListMatch[1]));
+          store.requireWorkspace(cid, { allowSuspended: true });
+          if (req.method === 'GET') {
+            const ws = store.requireWorkspace(cid, { allowSuspended: true });
+            const vehicles = Object.values(ws.vehicles || {});
+            sendJson(res, 200, { clientId: cid, vehicles });
+            return;
+          }
+          if (req.method === 'POST') {
+            const body = await readJsonBody(req);
+            const vehicle = store.createOrUpdateVehicle(cid, body);
+            await store.saveIfDirty();
+            broadcast(cid, 'vehicles', { vehicles: store.listVehicles(cid) });
+            sendJson(res, 201, { vehicle });
+            return;
+          }
+        }
+
+        const adminOwnerOtpMatch = pathname.match(/^\/api\/admin\/clients\/([^/]+)\/owner-otp$/);
+        if (req.method === 'POST' && adminOwnerOtpMatch) {
+          const cid = normalizeClientId(decodeURIComponent(adminOwnerOtpMatch[1]));
+          const result = store.generateOwnerOtp(cid);
+          await store.saveIfDirty();
+          sendJson(res, 200, result);
+          return;
+        }
+
+        const adminDriverOtpMatch = pathname.match(/^\/api\/admin\/clients\/([^/]+)\/driver-otp$/);
+        if (req.method === 'POST' && adminDriverOtpMatch) {
+          const cid = normalizeClientId(decodeURIComponent(adminDriverOtpMatch[1]));
+          const body = await readJsonBody(req);
+          const result = store.generateDriverOtp(cid, body.vehicleId || 'ANY');
+          await store.saveIfDirty();
+          sendJson(res, 200, result);
+          return;
+        }
+
+        const adminImpersonateMatch = pathname.match(
+          /^\/api\/admin\/clients\/([^/]+)\/impersonate$/
+        );
+        if (req.method === 'POST' && adminImpersonateMatch) {
+          const cid = normalizeClientId(decodeURIComponent(adminImpersonateMatch[1]));
+          const ws = store.requireWorkspace(cid, { allowSuspended: true });
+          const token = signToken(
+            { role: 'owner', clientId: ws.clientId, clientName: ws.clientName },
+            store.getAuthSecret()
+          );
+          sendJson(res, 200, {
+            token,
+            client: { clientId: ws.clientId, clientName: ws.clientName },
+          });
+          return;
+        }
+
+        const adminClientMatch = pathname.match(/^\/api\/admin\/clients\/([^/]+)$/);
+        if (adminClientMatch) {
+          const cid = normalizeClientId(decodeURIComponent(adminClientMatch[1]));
+          if (req.method === 'PATCH') {
+            const body = await readJsonBody(req);
+            const client = store.updateClient(cid, body);
+            if (client.active === false) {
+              simulator.stop(cid);
+            }
+            await store.saveIfDirty();
+            sendJson(res, 200, { client });
+            return;
+          }
+          if (req.method === 'DELETE') {
+            simulator.stop(cid);
+            const ok = store.deleteClient(cid);
+            if (!ok) {
+              sendJson(res, 404, { error: 'Client not found' });
+              return;
+            }
+            await store.saveIfDirty();
+            sendJson(res, 200, { deleted: true });
+            return;
+          }
+        }
+
+        sendJson(res, 404, { error: 'Admin endpoint not found' });
         return;
       }
 

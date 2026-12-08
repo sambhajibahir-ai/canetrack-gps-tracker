@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" type="image/svg+xml" href="/atb-logo.svg" />
+  <title>CaneTrack Admin — ATB Software</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <style>
+    .admin-main {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 1.25fr 1fr;
+      gap: 16px;
+      padding: 16px;
+      overflow: hidden;
+      min-height: 0;
+    }
+    .admin-panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow: hidden;
+    }
+    .panel-header {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .panel-header h2 {
+      margin: 0;
+      font-size: 15px;
+    }
+    .panel-body {
+      padding: 14px 16px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .client-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    .client-table th,
+    .client-table td {
+      text-align: left;
+      padding: 10px 8px;
+      border-bottom: 1px solid var(--border);
+    }
+    .client-table th {
+      color: var(--muted);
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .client-table tr.selected {
+      background: rgba(16, 185, 129, 0.09);
+    }
+    .pill-active {
+      background: rgba(16, 185, 129, 0.18);
+      color: #6ee7b7;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .pill-suspended {
+      background: rgba(239, 68, 68, 0.18);
+      color: #fca5a5;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .section-box {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .section-box h3 {
+      margin: 0;
+      font-size: 13px;
+      color: var(--text);
+    }
+    .section-box label {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .section-box input,
+    .section-box select {
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 13px;
+    }
+    .veh-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      font-size: 12px;
+    }
+    @media (max-width: 960px) {
+      .admin-main {
+        grid-template-columns: 1fr;
+        overflow-y: auto;
+      }
+      .app-shell {
+        height: auto;
+        min-height: 100vh;
+        overflow: visible;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <a class="brand-logo" href="https://atbsoftware.in" target="_blank" rel="noopener" title="ATB Software">
+          <img src="/atb-logo.svg" alt="ATB Software Logo" width="32" height="32" />
+        </a>
+        <div>
+          <h1>CaneTrack Admin <span class="brand-by">ATB Software</span></h1>
+          <span class="subtitle">Multi-Client Credentials, OTP &amp; Fleet Control Console</span>
+        </div>
+      </div>
+
+      <div class="kpi-strip">
+        <div class="kpi-pill"><span class="kpi-label">Clients</span><strong id="kpiClients">0</strong></div>
+        <div class="kpi-pill kpi-online"><span class="kpi-label">Active</span><strong id="kpiActive">0</strong></div>
+        <div class="kpi-pill"><span class="kpi-label">Vehicles</span><strong id="kpiVehicles">0</strong></div>
+        <div class="kpi-pill kpi-cutter"><span class="kpi-label">Online</span><strong id="kpiOnline">0</strong></div>
+        <div class="kpi-pill"><span class="kpi-label">Storage</span><strong id="kpiStorage">--</strong></div>
+      </div>
+
+      <div class="topbar-actions">
+        <button class="btn btn-primary" id="btnNewClient" type="button">+ New Client</button>
+        <button class="btn btn-secondary" id="btnRefresh" type="button">Refresh</button>
+        <a class="btn btn-outline" href="/" target="_blank" rel="noopener">Owner Dashboard</a>
+        <button class="btn btn-danger" id="btnAdminLogout" type="button">Sign Out</button>
+      </div>
+    </header>
+
+    <main class="admin-main">
+      <!-- Clients List -->
+      <section class="admin-panel">
+        <div class="panel-header">
+          <h2>Registered Clients</h2>
+          <input
+            type="search"
+            id="clientSearch"
+            class="search-input"
+            style="width: 240px;"
+            placeholder="Search client code, name, phone..."
+          />
+        </div>
+        <div class="panel-body">
+          <table class="client-table">
+            <thead>
+              <tr>
+                <th>Client Code</th>
+                <th>Owner / Fleet</th>
+                <th>Status</th>
+                <th>Vehicles</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="clientTableBody">
+              <tr><td colspan="5" class="muted">Sign in as Admin to load clients.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Selected Client Inspector -->
+      <section class="admin-panel">
+        <div class="panel-header">
+          <h2 id="inspectorTitle">Client Credentials &amp; Fleet Control</h2>
+          <button class="btn btn-small btn-outline hidden" id="btnOpenAsOwner" type="button">
+            Open Owner Map
+          </button>
+        </div>
+        <div class="panel-body" id="inspectorBody">
+          <div class="empty-state">
+            Select a client on the left to manage password, OTPs, suspension status, and vehicles.
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Create Client Modal -->
+  <div class="modal-backdrop hidden" id="createClientModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>Create Client Account</h3>
+        <button class="icon-btn" data-close="createClientModal" type="button">&times;</button>
+      </div>
+      <form id="createClientForm" class="modal-form">
+        <label>
+          Client Code (2-32 chars)
+          <input type="text" name="clientId" required placeholder="e.g. PATIL-FARM" />
+        </label>
+        <label>
+          Owner / Farm Name
+          <input type="text" name="clientName" required placeholder="e.g. Patil Sugarcane Fleet" />
+        </label>
+        <div class="form-row">
+          <label>
+            Owner Password (min 4 chars)
+            <input type="password" name="password" required minlength="4" placeholder="Set client password" />
+          </label>
+          <label>
+            Contact Phone
+            <input type="tel" name="contactPhone" placeholder="+91 98230 00000" />
+          </label>
+        </div>
+        <label>
+          Notes
+          <input type="text" name="notes" placeholder="Plan / region / machine notes" />
+        </label>
+        <p class="auth-error hidden" id="createClientError"></p>
+        <div class="modal-footer">
+          <button class="btn btn-secondary" data-close="createClientModal" type="button">Cancel</button>
+          <button class="btn btn-primary" type="submit">Create Client</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Admin Password Gate -->
+  <div class="modal-backdrop" id="adminAuthOverlay">
+    <div class="modal auth-modal">
+      <div class="modal-header">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <img src="/atb-logo.svg" alt="ATB Software" width="32" height="32" />
+          <div>
+            <h3>ATB Software Admin Login</h3>
+            <span class="muted">Enter Admin Password to manage all clients</span>
+          </div>
+        </div>
+      </div>
+      <form id="adminLoginForm" class="modal-form">
+        <label>
+          Admin Password
+          <input
+            type="password"
+            id="adminPasswordInput"
+            name="password"
+            required
+            placeholder="Enter Admin Password"
+          />
+        </label>
+        <p class="auth-error hidden" id="adminLoginError"></p>
+        <button class="btn btn-primary" type="submit">Unlock Admin Console</button>
+      </form>
+    </div>
+  </div>
+
+  <script src="/admin.js"></script>
+</body>
+</html>
