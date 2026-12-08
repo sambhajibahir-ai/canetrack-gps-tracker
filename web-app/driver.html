@@ -180,8 +180,8 @@
 
     <div class="status-banner" id="statusBanner">
       <div>
-        <strong id="statusTitle">Tracking Stopped</strong>
-        <div class="note" id="statusSub">Press Start Shift to share live GPS</div>
+        <strong id="statusTitle">Phone Not Connected</strong>
+        <div class="note" id="statusSub">Enter Client Code, Vehicle ID &amp; OTP, then connect</div>
       </div>
       <span id="queueBadge" class="note">Queue: 0</span>
     </div>
@@ -198,33 +198,11 @@
         </label>
       </div>
       <label>
-        Vehicle ID (must match Owner Dashboard)
+        Vehicle ID (registered by Owner)
         <input type="text" id="vehicleId" placeholder="e.g. CUTTER-01 or TRUCK-01" />
       </label>
-      <div class="row">
-        <label>
-          Vehicle Type
-          <select id="vehicleType">
-            <option value="cutter">Cutter Machine</option>
-            <option value="tractor">Tractor</option>
-            <option value="truck">Sugarcane Truck</option>
-            <option value="support">Support Vehicle</option>
-          </select>
-        </label>
-        <label>
-          Vehicle Name
-          <input type="text" id="vehicleName" placeholder="Harvester #1" />
-        </label>
-      </div>
-      <div class="row">
-        <label>
-          Driver Name
-          <input type="text" id="driverName" placeholder="Your Name" />
-        </label>
-        <label>
-          Plate Number
-          <input type="text" id="plateNumber" placeholder="MH-12-..." />
-        </label>
+      <div class="note" id="assignedVehicleInfo">
+        Vehicle details and GPS Start/Stop are controlled by the Owner.
       </div>
     </div>
 
@@ -240,8 +218,8 @@
       </div>
     </div>
 
-    <button class="big-btn" id="btnToggleTrack" type="button">Start Shift Tracking</button>
-    <button class="sub-btn" id="btnManualPing" type="button">Send Single GPS Ping Now</button>
+    <button class="big-btn" id="btnToggleTrack" type="button">Connect Phone to Owner Control</button>
+    <button class="sub-btn" id="btnManualPing" type="button">Check Owner Command &amp; Sync</button>
 
     <div class="stats">
       <div class="stat">

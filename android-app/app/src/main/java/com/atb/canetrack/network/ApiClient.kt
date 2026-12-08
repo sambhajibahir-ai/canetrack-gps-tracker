@@ -7,6 +7,22 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
+
+data class DriverCommandResult(
+    val ok: Boolean,
+    val exists: Boolean,
+    val gpsEnabled: Boolean,
+    val command: String,
+    val vehicleName: String? = null,
+    val error: String? = null
+)
+
+data class BatchSyncResult(
+    val ok: Boolean,
+    val gpsEnabled: Boolean,
+    val removed: Boolean = false
+)
 
 object ApiClient {
 
@@ -50,14 +66,73 @@ object ApiClient {
         }
     }
 
+    fun fetchDriverCommand(
+        serverUrl: String,
+        clientId: String,
+        vehicleId: String,
+        otp: String,
+        authToken: String
+    ): DriverCommandResult {
+        val baseUrl = serverUrl.trim().trimEnd('/')
+        val qClient = URLEncoder.encode(clientId.trim().uppercase(), "UTF-8")
+        val qVeh = URLEncoder.encode(vehicleId.trim(), "UTF-8")
+        val qOtp = URLEncoder.encode(otp.trim(), "UTF-8")
+        val url = URL("$baseUrl/api/driver/command?clientId=$qClient&vehicleId=$qVeh&otp=$qOtp")
+
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 8000
+                readTimeout = 8000
+                if (authToken.isNotBlank()) {
+                    setRequestProperty("Authorization", "Bearer $authToken")
+                }
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.let { BufferedReader(InputStreamReader(it)).use { r -> r.readText() } } ?: "{}"
+            val json = JSONObject(text)
+            if (code == 404) {
+                DriverCommandResult(
+                    ok = true,
+                    exists = false,
+                    gpsEnabled = false,
+                    command = "removed",
+                    error = json.optString("error", "Vehicle removed by Owner")
+                )
+            } else if (code in 200..299) {
+                DriverCommandResult(
+                    ok = true,
+                    exists = json.optBoolean("exists", true),
+                    gpsEnabled = json.optBoolean("gpsEnabled", true),
+                    command = json.optString("command", "start"),
+                    vehicleName = json.optString("vehicleName", vehicleId)
+                )
+            } else {
+                DriverCommandResult(
+                    ok = false,
+                    exists = true,
+                    gpsEnabled = false,
+                    command = "auth_error",
+                    error = json.optString("error", "Auth error")
+                )
+            }
+        } catch (_: Exception) {
+            DriverCommandResult(ok = false, exists = true, gpsEnabled = true, command = "offline")
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     fun sendBatch(
         serverUrl: String,
         clientId: String,
         otp: String,
         authToken: String,
         pointJsonStrings: List<String>
-    ): Boolean {
-        if (pointJsonStrings.isEmpty()) return true
+    ): BatchSyncResult {
+        if (pointJsonStrings.isEmpty()) return BatchSyncResult(ok = true, gpsEnabled = true)
         val baseUrl = serverUrl.trim().trimEnd('/')
         val url = URL("$baseUrl/api/tracking/batch")
         val arr = JSONArray()
@@ -69,37 +144,7 @@ object ApiClient {
             .put("otp", otp.trim())
             .put("points", arr)
             .toString()
-        return postJson(url, body, authToken)
-    }
 
-    fun registerDevice(
-        serverUrl: String,
-        clientId: String,
-        otp: String,
-        authToken: String,
-        vehicleId: String,
-        vehicleName: String,
-        vehicleType: String,
-        driverName: String,
-        plateNumber: String,
-        loadStatus: String
-    ): Boolean {
-        val baseUrl = serverUrl.trim().trimEnd('/')
-        val url = URL("$baseUrl/api/vehicles/register-device")
-        val body = JSONObject()
-            .put("clientId", clientId.trim().uppercase())
-            .put("otp", otp.trim())
-            .put("vehicleId", vehicleId)
-            .put("name", vehicleName)
-            .put("type", vehicleType)
-            .put("driverName", driverName)
-            .put("plateNumber", plateNumber)
-            .put("loadStatus", loadStatus)
-            .toString()
-        return postJson(url, body, authToken)
-    }
-
-    private fun postJson(url: URL, jsonBody: String, authToken: String = ""): Boolean {
         var conn: HttpURLConnection? = null
         return try {
             conn = (url.openConnection() as HttpURLConnection).apply {
@@ -113,13 +158,24 @@ object ApiClient {
                 }
             }
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
-                writer.write(jsonBody)
+                writer.write(body)
                 writer.flush()
             }
             val code = conn.responseCode
-            code in 200..299
+            if (code == 404) {
+                BatchSyncResult(ok = false, gpsEnabled = false, removed = true)
+            } else if (code in 200..299) {
+                val respText = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+                val json = JSONObject(respText)
+                BatchSyncResult(
+                    ok = true,
+                    gpsEnabled = json.optBoolean("gpsEnabled", true)
+                )
+            } else {
+                BatchSyncResult(ok = false, gpsEnabled = false)
+            }
         } catch (_: Exception) {
-            false
+            BatchSyncResult(ok = false, gpsEnabled = true)
         } finally {
             conn?.disconnect()
         }

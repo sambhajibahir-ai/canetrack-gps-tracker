@@ -392,6 +392,11 @@ class TrackingStore {
       driverPhone: String(payload.driverPhone ?? existing?.driverPhone ?? '').trim(),
       pairingCode: existing?.pairingCode || generateNumericOtp(),
       loadStatus,
+      gpsEnabled:
+        payload.gpsEnabled !== undefined
+          ? Boolean(payload.gpsEnabled)
+          : (existing?.gpsEnabled ?? true),
+      gpsCommandUpdatedAt: existing?.gpsCommandUpdatedAt || new Date().toISOString(),
       isSimulated: Boolean(payload.isSimulated ?? existing?.isSimulated ?? false),
       createdAt: existing?.createdAt || new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -417,6 +422,30 @@ class TrackingStore {
     return true;
   }
 
+  setVehicleGpsEnabled(clientId, id, enabled) {
+    const ws = this.requireWorkspace(clientId);
+    const vehicle = ws.vehicles[id];
+    if (!vehicle) {
+      throw Object.assign(new Error('Vehicle not found'), { statusCode: 404 });
+    }
+    const next = Boolean(enabled);
+    vehicle.gpsEnabled = next;
+    vehicle.gpsCommandUpdatedAt = new Date().toISOString();
+    vehicle.updatedAt = new Date().toISOString();
+    const alert = this._addAlert(ws, {
+      level: next ? 'info' : 'warning',
+      kind: next ? 'gps_started' : 'gps_stopped',
+      vehicleId: vehicle.id,
+      vehicleName: vehicle.name,
+      message: next
+        ? `Owner started GPS tracking for ${vehicle.name}`
+        : `Owner stopped GPS tracking for ${vehicle.name}`,
+      timestamp: vehicle.updatedAt,
+    });
+    this._scheduleSave();
+    return { vehicle, alert };
+  }
+
   ensureVehicleForPing(clientId, ping) {
     const ws = this.requireWorkspace(clientId);
     const vehicleId = String(ping.vehicleId || '').trim();
@@ -425,6 +454,12 @@ class TrackingStore {
     }
     let vehicle = ws.vehicles[vehicleId];
     if (!vehicle) {
+      if (!ping.isSimulated) {
+        throw Object.assign(
+          new Error(`Vehicle "${vehicleId}" is not registered by the Owner`),
+          { statusCode: 404 }
+        );
+      }
       vehicle = this.createOrUpdateVehicle(clientId, {
         id: vehicleId,
         name: ping.vehicleName || vehicleId,
@@ -433,25 +468,11 @@ class TrackingStore {
         driverPhone: ping.driverPhone || '',
         plateNumber: ping.plateNumber || '',
         loadStatus: ping.loadStatus || 'idle',
-        isSimulated: Boolean(ping.isSimulated),
+        isSimulated: true,
       });
-    } else {
-      let dirty = false;
-      if (ping.driverName && ping.driverName !== vehicle.driverName) {
-        vehicle.driverName = String(ping.driverName).trim();
-        dirty = true;
-      }
-      if (ping.vehicleType && VEHICLE_TYPES.has(ping.vehicleType) && ping.vehicleType !== vehicle.type) {
-        vehicle.type = ping.vehicleType;
-        dirty = true;
-      }
-      if (ping.loadStatus && LOAD_STATUSES.has(ping.loadStatus) && ping.loadStatus !== vehicle.loadStatus) {
-        vehicle.loadStatus = ping.loadStatus;
-        dirty = true;
-      }
-      if (dirty) {
-        vehicle.updatedAt = new Date().toISOString();
-      }
+    } else if (ping.loadStatus && LOAD_STATUSES.has(ping.loadStatus) && ping.loadStatus !== vehicle.loadStatus) {
+      vehicle.loadStatus = ping.loadStatus;
+      vehicle.updatedAt = new Date().toISOString();
     }
     return vehicle;
   }
@@ -465,6 +486,9 @@ class TrackingStore {
     }
 
     const vehicle = this.ensureVehicleForPing(clientId, rawPoint);
+    if (vehicle.gpsEnabled === false) {
+      return { vehicle, point: null, newAlerts: [], skippedByOwnerStop: true };
+    }
     const tsMs = rawPoint.timestamp ? Date.parse(rawPoint.timestamp) : Date.now();
     const timestamp = Number.isFinite(tsMs) ? new Date(tsMs).toISOString() : new Date().toISOString();
 

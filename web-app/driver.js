@@ -1,16 +1,13 @@
 (() => {
   'use strict';
 
-  const STORAGE_CFG = 'canetrack_driver_cfg_v2';
-  const STORAGE_QUEUE = 'canetrack_offline_queue_v2';
+  const STORAGE_CFG = 'canetrack_driver_cfg_v3';
+  const STORAGE_QUEUE = 'canetrack_offline_queue_v3';
 
   const clientIdEl = document.getElementById('clientId');
   const driverOtpEl = document.getElementById('driverOtp');
   const vehicleIdEl = document.getElementById('vehicleId');
-  const vehicleTypeEl = document.getElementById('vehicleType');
-  const vehicleNameEl = document.getElementById('vehicleName');
-  const driverNameEl = document.getElementById('driverName');
-  const plateNumberEl = document.getElementById('plateNumber');
+  const assignedVehicleInfo = document.getElementById('assignedVehicleInfo');
   const statusBanner = document.getElementById('statusBanner');
   const statusTitle = document.getElementById('statusTitle');
   const statusSub = document.getElementById('statusSub');
@@ -19,7 +16,10 @@
   const btnManualPing = document.getElementById('btnManualPing');
   const loadGrid = document.getElementById('loadGrid');
 
+  let connected = false;
+  let ownerGpsEnabled = false;
   let watchId = null;
+  let commandTimer = null;
   let wakeLock = null;
   let currentLoadStatus = 'idle';
   let lastCoords = null;
@@ -32,10 +32,6 @@
       clientIdEl.value = cfg.clientId || 'DEMO';
       driverOtpEl.value = cfg.driverOtp || '123456';
       vehicleIdEl.value = cfg.vehicleId || 'CUTTER-01';
-      vehicleTypeEl.value = cfg.vehicleType || 'cutter';
-      vehicleNameEl.value = cfg.vehicleName || 'Sugarcane Cutter #1';
-      driverNameEl.value = cfg.driverName || 'Driver';
-      plateNumberEl.value = cfg.plateNumber || '';
       currentLoadStatus = cfg.loadStatus || 'idle';
       driverToken = cfg.driverToken || null;
     } catch {
@@ -53,10 +49,6 @@
         clientId: clientIdEl.value.trim().toUpperCase(),
         driverOtp: driverOtpEl.value.trim(),
         vehicleId: vehicleIdEl.value.trim(),
-        vehicleType: vehicleTypeEl.value,
-        vehicleName: vehicleNameEl.value.trim(),
-        driverName: driverNameEl.value.trim(),
-        plateNumber: plateNumberEl.value.trim(),
         loadStatus: currentLoadStatus,
         driverToken,
       })
@@ -84,10 +76,13 @@
     queueBadge.textContent = `Queue: ${trimmed.length}`;
   }
 
-  async function ensureDriverAuth() {
+  async function authenticateDriver() {
     const clientId = clientIdEl.value.trim().toUpperCase() || 'DEMO';
-    const vehicleId = vehicleIdEl.value.trim() || 'DRIVER-PHONE';
+    const vehicleId = vehicleIdEl.value.trim();
     const otp = driverOtpEl.value.trim();
+    if (!vehicleId) {
+      throw new Error('Vehicle ID is required');
+    }
     const res = await fetch('/api/auth/driver-login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -95,11 +90,11 @@
     });
     const data = await res.json();
     if (!res.ok) {
-      throw new Error(data.error || 'Invalid Client Code or Driver OTP');
+      throw new Error(data.error || 'Authentication failed');
     }
     driverToken = data.token;
     saveConfig();
-    return driverToken;
+    return data;
   }
 
   async function getBatteryPct() {
@@ -121,11 +116,7 @@
         : 0;
 
     return {
-      vehicleId: vehicleIdEl.value.trim() || 'DRIVER-PHONE',
-      vehicleName: vehicleNameEl.value.trim() || vehicleIdEl.value.trim(),
-      vehicleType: vehicleTypeEl.value,
-      driverName: driverNameEl.value.trim() || 'Driver',
-      plateNumber: plateNumberEl.value.trim(),
+      vehicleId: vehicleIdEl.value.trim(),
       loadStatus: currentLoadStatus,
       lat: pos.coords.latitude,
       lng: pos.coords.longitude,
@@ -137,55 +128,6 @@
       batteryPct,
       timestamp: new Date(pos.timestamp || Date.now()).toISOString(),
     };
-  }
-
-  async function sendOrQueue(point) {
-    document.getElementById('statCoords').textContent = `${point.lat.toFixed(5)}, ${point.lng.toFixed(5)}`;
-    document.getElementById('statSpeed').textContent = `${point.speedKmh} km/h`;
-    document.getElementById('statAcc').textContent =
-      point.accuracyMeters !== null ? `${point.accuracyMeters} m` : '-- m';
-
-    const queue = getQueue();
-    queue.push(point);
-    setQueue(queue);
-    await flushQueue();
-  }
-
-  async function flushQueue() {
-    if (flushing) return;
-    const queue = getQueue();
-    if (queue.length === 0) return;
-    flushing = true;
-    try {
-      const headers = { 'Content-Type': 'application/json' };
-      if (driverToken) {
-        headers.Authorization = `Bearer ${driverToken}`;
-      }
-      const res = await fetch('/api/tracking/batch', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          clientId: clientIdEl.value.trim().toUpperCase() || 'DEMO',
-          otp: driverOtpEl.value.trim(),
-          points: queue,
-        }),
-      });
-      if (res.status === 401) {
-        driverToken = null;
-        saveConfig();
-        statusSub.textContent = 'Invalid Client Code or Driver OTP';
-        return;
-      }
-      if (res.ok) {
-        setQueue([]);
-        document.getElementById('statSent').textContent = new Date().toLocaleTimeString();
-        statusSub.textContent = 'Live GPS synced to Owner Dashboard';
-      }
-    } catch {
-      statusSub.textContent = 'Offline — buffering GPS points on phone';
-    } finally {
-      flushing = false;
-    }
   }
 
   async function requestWakeLock() {
@@ -204,29 +146,24 @@
     }
   }
 
-  async function startTracking() {
+  function stopGpsWatch() {
+    if (watchId !== null) {
+      navigator.geolocation.clearWatch(watchId);
+      watchId = null;
+    }
+    releaseWakeLock();
+  }
+
+  async function startGpsWatch() {
+    if (watchId !== null) return;
     if (!navigator.geolocation) {
-      alert('Geolocation is not supported in this browser.');
+      statusSub.textContent = 'Geolocation is not supported in this browser.';
       return;
     }
-    try {
-      await ensureDriverAuth();
-    } catch (err) {
-      statusSub.textContent = err.message;
-      alert(err.message);
-      return;
-    }
-
     await requestWakeLock();
-
-    statusBanner.classList.add('active');
-    statusTitle.textContent = 'Shift Active — Tracking GPS';
-    statusSub.textContent = 'Waiting for GPS satellite fix...';
-    btnToggleTrack.textContent = 'Stop Shift Tracking';
-    btnToggleTrack.classList.add('stop');
-
     watchId = navigator.geolocation.watchPosition(
       async (pos) => {
+        if (!connected || !ownerGpsEnabled) return;
         lastCoords = pos;
         const point = await buildPoint(pos);
         await sendOrQueue(point);
@@ -242,43 +179,178 @@
     );
   }
 
-  function stopTracking() {
-    if (watchId !== null) {
-      navigator.geolocation.clearWatch(watchId);
-      watchId = null;
+  async function applyOwnerCommand(cmd) {
+    if (cmd.vehicleName) {
+      assignedVehicleInfo.textContent = `Assigned Vehicle: ${cmd.vehicleName} (${cmd.vehicleType})`;
     }
-    releaseWakeLock();
+    ownerGpsEnabled = Boolean(cmd.gpsEnabled);
+    if (ownerGpsEnabled) {
+      statusBanner.classList.add('active');
+      statusTitle.textContent = 'GPS Active (Owner Started)';
+      statusSub.textContent = 'Sending live GPS coordinates to Owner';
+      await startGpsWatch();
+    } else {
+      statusBanner.classList.remove('active');
+      statusTitle.textContent = 'GPS Stopped by Owner';
+      statusSub.textContent = 'Standing by — waiting for Owner to start GPS';
+      stopGpsWatch();
+    }
+  }
+
+  async function pollOwnerCommand() {
+    if (!connected) return;
+    try {
+      const clientId = clientIdEl.value.trim().toUpperCase() || 'DEMO';
+      const vehicleId = vehicleIdEl.value.trim();
+      const otp = driverOtpEl.value.trim();
+      const headers = {};
+      if (driverToken) {
+        headers.Authorization = `Bearer ${driverToken}`;
+      }
+      const res = await fetch(
+        `/api/driver/command?clientId=${encodeURIComponent(clientId)}&vehicleId=${encodeURIComponent(
+          vehicleId
+        )}&otp=${encodeURIComponent(otp)}`,
+        { headers }
+      );
+      if (res.status === 404) {
+        disconnectPhone('Vehicle removed or not registered by Owner');
+        return;
+      }
+      if (res.status === 401) {
+        disconnectPhone('Invalid Client Code or Driver OTP');
+        return;
+      }
+      if (res.ok) {
+        const cmd = await res.json();
+        await applyOwnerCommand(cmd);
+      }
+    } catch {
+      // keep existing state when offline
+    }
+  }
+
+  async function sendOrQueue(point) {
+    document.getElementById('statCoords').textContent = `${point.lat.toFixed(5)}, ${point.lng.toFixed(5)}`;
+    document.getElementById('statSpeed').textContent = `${point.speedKmh} km/h`;
+    document.getElementById('statAcc').textContent =
+      point.accuracyMeters !== null ? `${point.accuracyMeters} m` : '-- m';
+
+    const queue = getQueue();
+    queue.push(point);
+    setQueue(queue);
+    await flushQueue();
+  }
+
+  async function flushQueue() {
+    if (flushing || !connected || !ownerGpsEnabled) return;
+    const queue = getQueue();
+    if (queue.length === 0) return;
+    flushing = true;
+    try {
+      const headers = { 'Content-Type': 'application/json' };
+      if (driverToken) {
+        headers.Authorization = `Bearer ${driverToken}`;
+      }
+      const res = await fetch('/api/tracking/batch', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          clientId: clientIdEl.value.trim().toUpperCase() || 'DEMO',
+          otp: driverOtpEl.value.trim(),
+          points: queue,
+        }),
+      });
+      if (res.status === 404) {
+        setQueue([]);
+        disconnectPhone('Vehicle removed by Owner');
+        return;
+      }
+      if (res.status === 401) {
+        driverToken = null;
+        saveConfig();
+        disconnectPhone('Invalid Client Code or Driver OTP');
+        return;
+      }
+      if (res.ok) {
+        const data = await res.json();
+        setQueue([]);
+        if (data.gpsEnabled === false) {
+          await applyOwnerCommand({ gpsEnabled: false });
+        } else {
+          document.getElementById('statSent').textContent = new Date().toLocaleTimeString();
+          statusSub.textContent = 'Live GPS synced to Owner Dashboard';
+        }
+      }
+    } catch {
+      statusSub.textContent = 'Offline — buffering GPS points on phone';
+    } finally {
+      flushing = false;
+    }
+  }
+
+  async function connectPhone() {
+    try {
+      const loginData = await authenticateDriver();
+      connected = true;
+      btnToggleTrack.textContent = 'Disconnect Phone';
+      btnToggleTrack.classList.add('stop');
+      [clientIdEl, driverOtpEl, vehicleIdEl].forEach((el) => {
+        el.disabled = true;
+      });
+      await applyOwnerCommand(loginData);
+      if (commandTimer) clearInterval(commandTimer);
+      commandTimer = setInterval(pollOwnerCommand, 4000);
+    } catch (err) {
+      statusTitle.textContent = 'Connection Rejected';
+      statusSub.textContent = err.message;
+      alert(err.message);
+    }
+  }
+
+  function disconnectPhone(reason = 'Phone disconnected') {
+    connected = false;
+    ownerGpsEnabled = false;
+    stopGpsWatch();
+    if (commandTimer) {
+      clearInterval(commandTimer);
+      commandTimer = null;
+    }
+    [clientIdEl, driverOtpEl, vehicleIdEl].forEach((el) => {
+      el.disabled = false;
+    });
     statusBanner.classList.remove('active');
-    statusTitle.textContent = 'Tracking Stopped';
-    statusSub.textContent = 'Press Start Shift to share live GPS';
-    btnToggleTrack.textContent = 'Start Shift Tracking';
+    statusTitle.textContent = 'Phone Not Connected';
+    statusSub.textContent = reason;
+    assignedVehicleInfo.textContent = 'Vehicle details and GPS Start/Stop are controlled by the Owner.';
+    btnToggleTrack.textContent = 'Connect Phone to Owner Control';
     btnToggleTrack.classList.remove('stop');
   }
 
   btnToggleTrack.addEventListener('click', () => {
-    if (watchId === null) startTracking();
-    else stopTracking();
+    if (!connected) connectPhone();
+    else disconnectPhone();
   });
 
   btnManualPing.addEventListener('click', async () => {
-    try {
-      await ensureDriverAuth();
-    } catch (err) {
-      statusSub.textContent = err.message;
+    if (!connected) {
+      await connectPhone();
       return;
     }
-    if (!navigator.geolocation) return;
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        lastCoords = pos;
-        const point = await buildPoint(pos);
-        await sendOrQueue(point);
-      },
-      (err) => {
-        statusSub.textContent = `GPS error: ${err.message}`;
-      },
-      { enableHighAccuracy: true, timeout: 10000 }
-    );
+    await pollOwnerCommand();
+    if (ownerGpsEnabled && navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        async (pos) => {
+          lastCoords = pos;
+          const point = await buildPoint(pos);
+          await sendOrQueue(point);
+        },
+        (err) => {
+          statusSub.textContent = `GPS error: ${err.message}`;
+        },
+        { enableHighAccuracy: true, timeout: 10000 }
+      );
+    }
   });
 
   loadGrid.addEventListener('click', async (e) => {
@@ -287,13 +359,13 @@
     currentLoadStatus = btn.dataset.status;
     syncLoadButtons();
     saveConfig();
-    if (lastCoords) {
+    if (connected && ownerGpsEnabled && lastCoords) {
       const point = await buildPoint(lastCoords);
       await sendOrQueue(point);
     }
   });
 
-  [clientIdEl, driverOtpEl, vehicleIdEl, vehicleTypeEl, vehicleNameEl, driverNameEl, plateNumberEl].forEach((el) => {
+  [clientIdEl, driverOtpEl, vehicleIdEl].forEach((el) => {
     el.addEventListener('change', () => {
       driverToken = null;
       saveConfig();

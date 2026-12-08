@@ -95,13 +95,14 @@ class MainActivity : AppCompatActivity() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action != LocationTrackingService.ACTION_TELEMETRY_UPDATE) return
             val running = intent.getBooleanExtra(LocationTrackingService.EXTRA_RUNNING, false)
+            val ownerGpsEnabled = intent.getBooleanExtra(LocationTrackingService.EXTRA_OWNER_GPS_ENABLED, true)
             val lat = intent.getDoubleExtra(LocationTrackingService.EXTRA_LAT, Double.NaN)
             val lng = intent.getDoubleExtra(LocationTrackingService.EXTRA_LNG, Double.NaN)
             val speed = intent.getDoubleExtra(LocationTrackingService.EXTRA_SPEED, 0.0)
             val queueCount = intent.getIntExtra(LocationTrackingService.EXTRA_QUEUE_COUNT, 0)
             val lastSync = intent.getStringExtra(LocationTrackingService.EXTRA_LAST_SYNC) ?: "--"
 
-            updateUiState(running, lat, lng, speed, queueCount, lastSync)
+            updateUiState(running, ownerGpsEnabled, lat, lng, speed, queueCount, lastSync)
         }
     }
 
@@ -175,7 +176,7 @@ class MainActivity : AppCompatActivity() {
             registerReceiver(telemetryReceiver, filter)
         }
         val cfg = prefs.load()
-        updateUiState(cfg.trackingActive, Double.NaN, Double.NaN, 0.0, queueDb.count(), "--")
+        updateUiState(cfg.trackingActive, true, Double.NaN, Double.NaN, 0.0, queueDb.count(), "--")
     }
 
     override fun onStop() {
@@ -288,6 +289,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateUiState(
         running: Boolean,
+        ownerGpsEnabled: Boolean,
         lat: Double,
         lng: Double,
         speed: Double,
@@ -295,7 +297,11 @@ class MainActivity : AppCompatActivity() {
         lastSync: String
     ) {
         if (running) {
-            tvStatus.text = getString(R.string.status_active)
+            tvStatus.text = if (ownerGpsEnabled) {
+                getString(R.string.status_active)
+            } else {
+                getString(R.string.status_paused_owner)
+            }
             btnToggleShift.text = getString(R.string.btn_stop_shift)
         } else {
             tvStatus.text = getString(R.string.status_stopped)

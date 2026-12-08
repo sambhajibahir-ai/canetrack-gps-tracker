@@ -15,6 +15,7 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
@@ -48,6 +49,7 @@ class LocationTrackingService : Service(), LocationListener {
         const val EXTRA_QUEUE_COUNT = "queue_count"
         const val EXTRA_LAST_SYNC = "last_sync"
         const val EXTRA_RUNNING = "running"
+        const val EXTRA_OWNER_GPS_ENABLED = "owner_gps_enabled"
 
         private const val CHANNEL_ID = "canetrack_gps_channel"
         private const val NOTIFICATION_ID = 1001
@@ -56,8 +58,11 @@ class LocationTrackingService : Service(), LocationListener {
     private lateinit var prefs: TrackingPrefs
     private lateinit var queueDb: OfflineQueueDb
     private lateinit var locationManager: LocationManager
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var wakeLock: PowerManager.WakeLock? = null
     private var syncExecutor: ScheduledExecutorService? = null
+    private var gpsListenersRegistered = false
+    private var ownerGpsEnabled = true
     private var lastLat: Double? = null
     private var lastLng: Double? = null
     private var lastSpeedKmh: Double = 0.0
@@ -76,18 +81,20 @@ class LocationTrackingService : Service(), LocationListener {
             ACTION_STOP -> {
                 prefs.setTrackingActive(false)
                 stopLocationUpdates()
+                syncExecutor?.shutdownNow()
+                syncExecutor = null
+                releaseWakeLock()
                 broadcastStatus(running = false)
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
             }
             ACTION_SYNC_NOW -> {
-                syncExecutor?.execute { flushQueue() }
+                syncExecutor?.execute { pollCommandAndSync() }
             }
             else -> {
                 prefs.setTrackingActive(true)
                 startAsForeground()
-                startLocationUpdates()
                 startSyncLoop()
                 broadcastStatus(running = true)
             }
@@ -97,7 +104,7 @@ class LocationTrackingService : Service(), LocationListener {
 
     private fun startAsForeground() {
         val cfg = prefs.load()
-        val notification = buildNotification("Tracking ${cfg.vehicleId} (${cfg.loadStatus})")
+        val notification = buildNotification("Connected: ${cfg.vehicleId} (Checking Owner GPS...)")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
                 NOTIFICATION_ID,
@@ -114,7 +121,7 @@ class LocationTrackingService : Service(), LocationListener {
         if (wakeLock?.isHeld == true) return
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CaneTrack::GpsWakeLock").apply {
-            acquire(12 * 60 * 60 * 1000L) // max 12-hour shift safety timeout
+            acquire(12 * 60 * 60 * 1000L)
         }
     }
 
@@ -129,74 +136,109 @@ class LocationTrackingService : Service(), LocationListener {
     }
 
     private fun startLocationUpdates() {
-        val fineGranted = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.ACCESS_FINE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
-        if (!fineGranted) return
+        mainHandler.post {
+            if (gpsListenersRegistered) return@post
+            val fineGranted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.ACCESS_FINE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!fineGranted) return@post
 
-        try {
-            if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                locationManager.requestLocationUpdates(
-                    LocationManager.GPS_PROVIDER,
-                    5000L,
-                    5f,
-                    this,
-                    Looper.getMainLooper()
-                )
+            try {
+                if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                    locationManager.requestLocationUpdates(
+                        LocationManager.GPS_PROVIDER,
+                        5000L,
+                        5f,
+                        this,
+                        Looper.getMainLooper()
+                    )
+                }
+                if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                    locationManager.requestLocationUpdates(
+                        LocationManager.NETWORK_PROVIDER,
+                        15000L,
+                        20f,
+                        this,
+                        Looper.getMainLooper()
+                    )
+                }
+                gpsListenersRegistered = true
+            } catch (_: SecurityException) {
             }
-            if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                locationManager.requestLocationUpdates(
-                    LocationManager.NETWORK_PROVIDER,
-                    15000L,
-                    20f,
-                    this,
-                    Looper.getMainLooper()
-                )
-            }
-        } catch (_: SecurityException) {
         }
     }
 
     private fun stopLocationUpdates() {
-        try {
-            locationManager.removeUpdates(this)
-        } catch (_: Exception) {
+        mainHandler.post {
+            try {
+                locationManager.removeUpdates(this)
+            } catch (_: Exception) {
+            }
+            gpsListenersRegistered = false
         }
-        syncExecutor?.shutdownNow()
-        syncExecutor = null
-        releaseWakeLock()
     }
 
     private fun startSyncLoop() {
         if (syncExecutor != null) return
         syncExecutor = Executors.newSingleThreadScheduledExecutor().apply {
-            execute {
-                val cfg = prefs.load()
-                val token = cfg.authToken.ifBlank {
-                    ApiClient.driverLogin(cfg.serverUrl, cfg.clientId, cfg.vehicleId, cfg.driverOtp).orEmpty()
-                }
-                if (token.isNotBlank()) {
-                    prefs.setAuthToken(token)
-                }
-                ApiClient.registerDevice(
-                    serverUrl = cfg.serverUrl,
-                    clientId = cfg.clientId,
-                    otp = cfg.driverOtp,
-                    authToken = token,
-                    vehicleId = cfg.vehicleId,
-                    vehicleName = cfg.vehicleName,
-                    vehicleType = cfg.vehicleType,
-                    driverName = cfg.driverName,
-                    plateNumber = cfg.plateNumber,
-                    loadStatus = cfg.loadStatus
-                )
+            scheduleWithFixedDelay({ pollCommandAndSync() }, 0, 10, TimeUnit.SECONDS)
+        }
+    }
+
+    private fun pollCommandAndSync() {
+        val cfg = prefs.load()
+        var token = cfg.authToken
+        if (token.isBlank()) {
+            token = ApiClient.driverLogin(cfg.serverUrl, cfg.clientId, cfg.vehicleId, cfg.driverOtp).orEmpty()
+            if (token.isNotBlank()) {
+                prefs.setAuthToken(token)
             }
-            scheduleWithFixedDelay({ flushQueue() }, 5, 10, TimeUnit.SECONDS)
+        }
+
+        val cmd = ApiClient.fetchDriverCommand(
+            serverUrl = cfg.serverUrl,
+            clientId = cfg.clientId,
+            vehicleId = cfg.vehicleId,
+            otp = cfg.driverOtp,
+            authToken = token
+        )
+
+        if (cmd.ok && !cmd.exists) {
+            // Vehicle removed by Owner -> stop GPS and disconnect
+            ownerGpsEnabled = false
+            prefs.setTrackingActive(false)
+            lastSyncText = "Removed by Owner"
+            stopLocationUpdates()
+            broadcastStatus(running = false)
+            mainHandler.post {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+            return
+        }
+
+        if (cmd.ok) {
+            ownerGpsEnabled = cmd.gpsEnabled
+            if (ownerGpsEnabled) {
+                startLocationUpdates()
+                updateNotification("Live GPS Active (${cfg.vehicleId})")
+            } else {
+                stopLocationUpdates()
+                lastSyncText = "GPS Stopped by Owner"
+                updateNotification("GPS Stopped by Owner (${cfg.vehicleId})")
+            }
+        }
+
+        if (ownerGpsEnabled) {
+            flushQueue(token)
+        } else {
+            broadcastStatus(running = prefs.load().trackingActive)
         }
     }
 
     override fun onLocationChanged(location: Location) {
+        if (!ownerGpsEnabled) return
         val cfg = prefs.load()
         val speedKmh = if (location.hasSpeed()) (location.speed * 3.6) else 0.0
         lastLat = location.latitude
@@ -209,10 +251,6 @@ class LocationTrackingService : Service(), LocationListener {
 
         val json = JSONObject()
             .put("vehicleId", cfg.vehicleId)
-            .put("vehicleName", cfg.vehicleName)
-            .put("vehicleType", cfg.vehicleType)
-            .put("driverName", cfg.driverName)
-            .put("plateNumber", cfg.plateNumber)
             .put("loadStatus", cfg.loadStatus)
             .put("lat", location.latitude)
             .put("lng", location.longitude)
@@ -225,30 +263,36 @@ class LocationTrackingService : Service(), LocationListener {
         queueDb.enqueue(json.toString())
         updateNotification("Live: ${cfg.vehicleId} • ${Math.round(speedKmh)} km/h")
         broadcastStatus(running = true)
-        syncExecutor?.execute { flushQueue() }
+        syncExecutor?.execute { flushQueue(prefs.load().authToken) }
     }
 
-    private fun flushQueue() {
+    private fun flushQueue(tokenArg: String) {
         val cfg = prefs.load()
-        var token = cfg.authToken
-        if (token.isBlank()) {
-            token = ApiClient.driverLogin(cfg.serverUrl, cfg.clientId, cfg.vehicleId, cfg.driverOtp).orEmpty()
-            if (token.isNotBlank()) {
-                prefs.setAuthToken(token)
-            }
-        }
-        while (true) {
+        val token = tokenArg.ifBlank { cfg.authToken }
+        while (ownerGpsEnabled) {
             val batch = queueDb.peekBatch(50)
             if (batch.isEmpty()) break
-            val ok = ApiClient.sendBatch(
+            val res = ApiClient.sendBatch(
                 serverUrl = cfg.serverUrl,
                 clientId = cfg.clientId,
                 otp = cfg.driverOtp,
                 authToken = token,
                 pointJsonStrings = batch.map { it.payloadJson }
             )
-            if (ok) {
+            if (res.removed) {
+                ownerGpsEnabled = false
+                stopLocationUpdates()
+                lastSyncText = "Removed by Owner"
+                break
+            }
+            if (res.ok) {
                 queueDb.deleteIds(batch.map { it.rowId })
+                if (!res.gpsEnabled) {
+                    ownerGpsEnabled = false
+                    stopLocationUpdates()
+                    lastSyncText = "GPS Stopped by Owner"
+                    break
+                }
                 val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
                 lastSyncText = "Synced ${timeFmt.format(Date())}"
             } else {
@@ -269,6 +313,7 @@ class LocationTrackingService : Service(), LocationListener {
         val intent = Intent(ACTION_TELEMETRY_UPDATE).apply {
             setPackage(packageName)
             putExtra(EXTRA_RUNNING, running)
+            putExtra(EXTRA_OWNER_GPS_ENABLED, ownerGpsEnabled)
             putExtra(EXTRA_LAT, lastLat ?: Double.NaN)
             putExtra(EXTRA_LNG, lastLng ?: Double.NaN)
             putExtra(EXTRA_SPEED, lastSpeedKmh)
@@ -313,6 +358,9 @@ class LocationTrackingService : Service(), LocationListener {
 
     override fun onDestroy() {
         stopLocationUpdates()
+        syncExecutor?.shutdownNow()
+        syncExecutor = null
+        releaseWakeLock()
         super.onDestroy()
     }
 

@@ -121,7 +121,8 @@ function createApp(options = {}) {
     }
   }
 
-  function handlePointIngested(clientId, { vehicle, point, newAlerts }) {
+  function handlePointIngested(clientId, { vehicle, point, newAlerts, skippedByOwnerStop }) {
+    if (skippedByOwnerStop || !point) return;
     broadcast(clientId, 'location', {
       vehicleId: vehicle.id,
       vehicle: {
@@ -293,12 +294,27 @@ function createApp(options = {}) {
           sendJson(res, 401, { error: 'Invalid Client Code or Driver OTP' });
           return;
         }
+        const vehicle = store.getVehicle(clientId, vehicleId);
+        if (!vehicle) {
+          sendJson(res, 404, {
+            error: `Vehicle "${vehicleId}" is not registered by the Owner`,
+          });
+          return;
+        }
         const token = signToken(
           { role: 'driver', clientId, vehicleId },
           store.getAuthSecret(),
           30 * 24 * 3600
         );
-        sendJson(res, 200, { token, clientId, vehicleId });
+        sendJson(res, 200, {
+          token,
+          clientId,
+          vehicleId: vehicle.id,
+          vehicleName: vehicle.name,
+          vehicleType: vehicle.type,
+          gpsEnabled: vehicle.gpsEnabled !== false,
+          command: vehicle.gpsEnabled === false ? 'stop' : 'start',
+        });
         return;
       }
 
@@ -333,7 +349,40 @@ function createApp(options = {}) {
         return;
       }
 
-      // ---- Telemetry Ingestion (Driver Token / Owner Token / Client+OTP) ----
+      // ---- Driver Remote Command Check & Telemetry Ingestion ----
+      if (req.method === 'GET' && pathname === '/api/driver/command') {
+        const qVehicleId = url.searchParams.get('vehicleId') || '';
+        const qClientId = url.searchParams.get('clientId') || '';
+        const qOtp = url.searchParams.get('otp') || '';
+        const claims = authenticateTelemetry(req, url, {
+          clientId: qClientId,
+          otp: qOtp,
+          vehicleId: qVehicleId,
+        });
+        const targetVehId = String(qVehicleId || claims.vehicleId || '').trim();
+        const vehicle = store.getVehicle(claims.clientId, targetVehId);
+        if (!vehicle) {
+          sendJson(res, 404, {
+            exists: false,
+            gpsEnabled: false,
+            command: 'removed',
+            error: 'Vehicle removed or not registered by Owner',
+          });
+          return;
+        }
+        sendJson(res, 200, {
+          exists: true,
+          clientId: claims.clientId,
+          vehicleId: vehicle.id,
+          vehicleName: vehicle.name,
+          vehicleType: vehicle.type,
+          gpsEnabled: vehicle.gpsEnabled !== false,
+          command: vehicle.gpsEnabled === false ? 'stop' : 'start',
+          updatedAt: vehicle.gpsCommandUpdatedAt || vehicle.updatedAt,
+        });
+        return;
+      }
+
       if (req.method === 'POST' && pathname === '/api/vehicles/register-device') {
         const body = await readJsonBody(req);
         const claims = authenticateTelemetry(req, url, body);
@@ -341,16 +390,18 @@ function createApp(options = {}) {
           sendJson(res, 400, { error: 'vehicleId is required' });
           return;
         }
-        const vehicle = store.createOrUpdateVehicle(
-          claims.clientId,
-          body,
-          String(body.vehicleId).trim()
-        );
-        await store.saveIfDirty();
-        broadcast(claims.clientId, 'vehicles', {
-          vehicles: store.listVehicles(claims.clientId),
+        const vehicle = store.getVehicle(claims.clientId, String(body.vehicleId).trim());
+        if (!vehicle) {
+          sendJson(res, 404, {
+            error: 'Only the Owner can add vehicles. Ask the Owner to register this Vehicle ID first.',
+          });
+          return;
+        }
+        sendJson(res, 200, {
+          vehicle,
+          gpsEnabled: vehicle.gpsEnabled !== false,
+          command: vehicle.gpsEnabled === false ? 'stop' : 'start',
         });
-        sendJson(res, 200, { vehicle });
         return;
       }
 
@@ -362,9 +413,13 @@ function createApp(options = {}) {
         handlePointIngested(claims.clientId, result);
         sendJson(res, 200, {
           ok: true,
+          accepted: !result.skippedByOwnerStop,
+          skipped: Boolean(result.skippedByOwnerStop),
+          gpsEnabled: result.vehicle.gpsEnabled !== false,
+          command: result.vehicle.gpsEnabled === false ? 'stop' : 'start',
           clientId: claims.clientId,
           vehicleId: result.vehicle.id,
-          timestamp: result.point.timestamp,
+          timestamp: result.point ? result.point.timestamp : null,
         });
         return;
       }
@@ -375,13 +430,22 @@ function createApp(options = {}) {
         const points = Array.isArray(body) ? body : body.points;
         const results = store.ingestBatch(claims.clientId, points);
         await store.saveIfDirty();
-        if (results.length > 0) {
-          handlePointIngested(claims.clientId, results[results.length - 1]);
+        const acceptedResults = results.filter((r) => !r.skippedByOwnerStop && r.point);
+        if (acceptedResults.length > 0) {
+          handlePointIngested(
+            claims.clientId,
+            acceptedResults[acceptedResults.length - 1]
+          );
         }
+        const lastVeh = results.length > 0 ? results[results.length - 1].vehicle : null;
+        const gpsEnabled = lastVeh ? lastVeh.gpsEnabled !== false : true;
         sendJson(res, 200, {
           ok: true,
           clientId: claims.clientId,
-          ingested: results.length,
+          ingested: acceptedResults.length,
+          skipped: results.length - acceptedResults.length,
+          gpsEnabled,
+          command: gpsEnabled ? 'start' : 'stop',
         });
         return;
       }
@@ -462,6 +526,26 @@ function createApp(options = {}) {
         sendJson(res, 200, {
           vehicleId: id,
           points: store.getHistory(clientId, id, limit, since),
+        });
+        return;
+      }
+
+      const vehicleGpsControlMatch = pathname.match(/^\/api\/vehicles\/([^/]+)\/gps-control$/);
+      if (req.method === 'POST' && vehicleGpsControlMatch) {
+        const id = decodeURIComponent(vehicleGpsControlMatch[1]);
+        const body = await readJsonBody(req);
+        const enabled =
+          typeof body.gpsEnabled === 'boolean'
+            ? body.gpsEnabled
+            : String(body.command || '').toLowerCase() !== 'stop';
+        const { vehicle, alert } = store.setVehicleGpsEnabled(clientId, id, enabled);
+        await store.saveIfDirty();
+        broadcast(clientId, 'vehicles', { vehicles: store.listVehicles(clientId) });
+        if (alert) broadcast(clientId, 'alert', alert);
+        sendJson(res, 200, {
+          vehicle,
+          gpsEnabled: vehicle.gpsEnabled,
+          command: vehicle.gpsEnabled ? 'start' : 'stop',
         });
         return;
       }

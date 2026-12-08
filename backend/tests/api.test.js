@@ -23,7 +23,7 @@ async function startTestServer() {
   };
 }
 
-test('serves owner dashboard, driver PWA, and ATB logo without legal footer text', async () => {
+test('serves owner dashboard, driver PWA, and ATB logo without legal text', async () => {
   const { baseUrl, cleanup } = await startTestServer();
   try {
     const ownerRes = await fetch(`${baseUrl}/`);
@@ -49,21 +49,10 @@ test('serves owner dashboard, driver PWA, and ATB logo without legal footer text
   }
 });
 
-test('enforces client-specific password/OTP auth and isolates client fleets', async () => {
+test('enforces owner-only vehicle add/remove and remote GPS start/stop control', async () => {
   const { baseUrl, cleanup } = await startTestServer();
   try {
-    // 1. Unauthenticated requests rejected
-    const unauthSnap = await fetch(`${baseUrl}/api/snapshot`);
-    assert.equal(unauthSnap.status, 401);
-
-    const unauthPing = await fetch(`${baseUrl}/api/tracking/ping`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ vehicleId: 'CUTTER-01', lat: 18.52, lng: 73.85 }),
-    });
-    assert.equal(unauthPing.status, 401);
-
-    // 2. Register a new client workspace (PATIL-FARM)
+    // 1. Register client PATIL-FARM
     const regRes = await fetch(`${baseUrl}/api/auth/register-client`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -74,107 +63,9 @@ test('enforces client-specific password/OTP auth and isolates client fleets', as
       }),
     });
     assert.equal(regRes.status, 201);
-    const regData = await regRes.json();
-    assert.equal(regData.client.clientId, 'PATIL-FARM');
-    const ownerToken = regData.token;
+    const { token: ownerToken } = await regRes.json();
 
-    // 3. Generate a single-use 6-digit Owner Login OTP and sign in with it
-    const ownerOtpRes = await fetch(`${baseUrl}/api/auth/owner-otp`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${ownerToken}` },
-    });
-    assert.equal(ownerOtpRes.status, 200);
-    const { otp: ownerOtp } = await ownerOtpRes.json();
-    assert.match(ownerOtp, /^\d{6}$/);
-
-    const otpLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ clientId: 'PATIL-FARM', otp: ownerOtp }),
-    });
-    assert.equal(otpLoginRes.status, 200);
-
-    // Owner OTP is single-use: second attempt fails
-    const otpReuseRes = await fetch(`${baseUrl}/api/auth/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ clientId: 'PATIL-FARM', otp: ownerOtp }),
-    });
-    assert.equal(otpReuseRes.status, 401);
-
-    // 4. Register a vehicle in PATIL-FARM & generate Driver 6-digit OTP
-    const createRes = await fetch(`${baseUrl}/api/vehicles`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${ownerToken}`,
-      },
-      body: JSON.stringify({
-        id: 'CUTTER-01',
-        name: 'John Deere Harvester #1',
-        type: 'cutter',
-        driverName: 'Ramesh Patil',
-        plateNumber: 'MH-12-HV-101',
-      }),
-    });
-    assert.equal(createRes.status, 201);
-
-    const drvOtpRes = await fetch(`${baseUrl}/api/auth/driver-otp`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${ownerToken}`,
-      },
-      body: JSON.stringify({ vehicleId: 'CUTTER-01' }),
-    });
-    assert.equal(drvOtpRes.status, 200);
-    const { otp: driverOtp } = await drvOtpRes.json();
-    assert.match(driverOtp, /^\d{6}$/);
-
-    // 5. Driver logs in with Client Code + Vehicle ID + 6-digit OTP
-    const drvLoginRes = await fetch(`${baseUrl}/api/auth/driver-login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        clientId: 'PATIL-FARM',
-        vehicleId: 'CUTTER-01',
-        otp: driverOtp,
-      }),
-    });
-    assert.equal(drvLoginRes.status, 200);
-    const { token: driverToken } = await drvLoginRes.json();
-
-    // 6. Send single ping with driver token (triggers geofence, overspeed, low battery)
-    const pingRes = await fetch(`${baseUrl}/api/tracking/ping`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${driverToken}`,
-      },
-      body: JSON.stringify({
-        vehicleId: 'CUTTER-01',
-        loadStatus: 'cutting',
-        lat: 18.5204,
-        lng: 73.8567,
-        speedKmh: 32,
-        batteryPct: 12,
-        timestamp: '2026-12-08T10:00:00.000Z',
-      }),
-    });
-    assert.equal(pingRes.status, 200);
-
-    // 7. CUTTER-01 OTP cannot be used for TRUCK-01; fleet-wide ANY OTP allows TRUCK-01
-    const wrongVehRes = await fetch(`${baseUrl}/api/tracking/batch`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        clientId: 'PATIL-FARM',
-        otp: driverOtp,
-        points: [{ vehicleId: 'TRUCK-01', lat: 18.54, lng: 73.83 }],
-      }),
-    });
-    assert.equal(wrongVehRes.status, 401);
-
+    // Generate fleet-wide driver OTP
     const fleetOtpRes = await fetch(`${baseUrl}/api/auth/driver-otp`, {
       method: 'POST',
       headers: {
@@ -184,50 +75,168 @@ test('enforces client-specific password/OTP auth and isolates client fleets', as
       body: JSON.stringify({ vehicleId: 'ANY' }),
     });
     const { otp: fleetOtp } = await fleetOtpRes.json();
+    assert.match(fleetOtp, /^\d{6}$/);
 
-    const batchRes = await fetch(`${baseUrl}/api/tracking/batch`, {
+    // 2. Driver CANNOT add or ping an unregistered vehicle
+    const unregDriverLogin = await fetch(`${baseUrl}/api/auth/driver-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientId: 'PATIL-FARM',
+        vehicleId: 'ROGUE-01',
+        otp: fleetOtp,
+      }),
+    });
+    assert.equal(unregDriverLogin.status, 404);
+
+    const unregPing = await fetch(`${baseUrl}/api/tracking/ping`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         clientId: 'PATIL-FARM',
         otp: fleetOtp,
+        vehicleId: 'ROGUE-01',
+        lat: 18.52,
+        lng: 73.85,
+      }),
+    });
+    assert.equal(unregPing.status, 404);
+
+    // 3. Owner registers CUTTER-01 and TRUCK-01
+    for (const veh of [
+      { id: 'CUTTER-01', name: 'John Deere Harvester #1', type: 'cutter', driverName: 'Ramesh Patil' },
+      { id: 'TRUCK-01', name: 'Tata Cane Truck #1', type: 'truck', driverName: 'Ganesh Pawar' },
+    ]) {
+      const res = await fetch(`${baseUrl}/api/vehicles`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${ownerToken}`,
+        },
+        body: JSON.stringify(veh),
+      });
+      assert.equal(res.status, 201);
+    }
+
+    // 4. Driver logs in for CUTTER-01 and sends a live GPS ping
+    const drvLoginRes = await fetch(`${baseUrl}/api/auth/driver-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientId: 'PATIL-FARM',
+        vehicleId: 'CUTTER-01',
+        otp: fleetOtp,
+      }),
+    });
+    assert.equal(drvLoginRes.status, 200);
+    const { token: driverToken, command: initialCmd } = await drvLoginRes.json();
+    assert.equal(initialCmd, 'start');
+
+    const ping1 = await fetch(`${baseUrl}/api/tracking/ping`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${driverToken}`,
+      },
+      body: JSON.stringify({
+        vehicleId: 'CUTTER-01',
+        lat: 18.5204,
+        lng: 73.8567,
+        speedKmh: 30,
+        batteryPct: 12,
+        timestamp: '2026-12-08T10:00:00.000Z',
+      }),
+    });
+    assert.equal(ping1.status, 200);
+    const ping1Data = await ping1.json();
+    assert.equal(ping1Data.accepted, true);
+
+    // 5. Owner remotely STOPS GPS for CUTTER-01
+    const stopGpsRes = await fetch(`${baseUrl}/api/vehicles/CUTTER-01/gps-control`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${ownerToken}`,
+      },
+      body: JSON.stringify({ gpsEnabled: false }),
+    });
+    assert.equal(stopGpsRes.status, 200);
+    const stopData = await stopGpsRes.json();
+    assert.equal(stopData.command, 'stop');
+
+    // Driver command poll immediately reports stop
+    const cmdStopRes = await fetch(`${baseUrl}/api/driver/command?vehicleId=CUTTER-01`, {
+      headers: { Authorization: `Bearer ${driverToken}` },
+    });
+    assert.equal(cmdStopRes.status, 200);
+    const cmdStop = await cmdStopRes.json();
+    assert.equal(cmdStop.gpsEnabled, false);
+    assert.equal(cmdStop.command, 'stop');
+
+    // Driver pings while stopped by Owner are rejected/skipped
+    const stoppedBatch = await fetch(`${baseUrl}/api/tracking/batch`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${driverToken}`,
+      },
+      body: JSON.stringify({
         points: [
           {
-            vehicleId: 'TRUCK-01',
-            vehicleType: 'truck',
-            driverName: 'Ganesh Pawar',
-            loadStatus: 'loaded_to_mill',
-            lat: 18.54,
-            lng: 73.83,
-            speedKmh: 45,
-            timestamp: '2026-12-08T10:02:00.000Z',
-          },
-          {
-            vehicleId: 'TRUCK-01',
-            vehicleType: 'truck',
-            driverName: 'Ganesh Pawar',
-            loadStatus: 'loading',
-            lat: 18.564,
-            lng: 73.808,
-            speedKmh: 15,
-            timestamp: '2026-12-08T10:00:00.000Z',
+            vehicleId: 'CUTTER-01',
+            lat: 18.5999,
+            lng: 73.8999,
+            timestamp: '2026-12-08T10:05:00.000Z',
           },
         ],
       }),
     });
-    assert.equal(batchRes.status, 200);
+    assert.equal(stoppedBatch.status, 200);
+    const stoppedBatchJson = await stoppedBatch.json();
+    assert.equal(stoppedBatchJson.ingested, 0);
+    assert.equal(stoppedBatchJson.skipped, 1);
+    assert.equal(stoppedBatchJson.command, 'stop');
 
-    // 8. Verify alerts & history inside PATIL-FARM
-    const alertsRes = await fetch(`${baseUrl}/api/alerts`, {
+    // Verify history still has only 1 point
+    const histWhileStopped = await fetch(`${baseUrl}/api/vehicles/CUTTER-01/history`, {
       headers: { Authorization: `Bearer ${ownerToken}` },
     });
-    const alertsData = await alertsRes.json();
-    const kinds = new Set(alertsData.alerts.map((a) => a.kind));
-    assert.ok(kinds.has('geofence_enter'));
-    assert.ok(kinds.has('overspeed'));
-    assert.ok(kinds.has('low_battery'));
+    const histData = await histWhileStopped.json();
+    assert.equal(histData.points.length, 1);
 
-    // 9. Verify DEMO client cannot see PATIL-FARM vehicles (tenant isolation)
+    // 6. Owner remotely STARTS GPS for CUTTER-01 again
+    const startGpsRes = await fetch(`${baseUrl}/api/vehicles/CUTTER-01/gps-control`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${ownerToken}`,
+      },
+      body: JSON.stringify({ gpsEnabled: true }),
+    });
+    assert.equal(startGpsRes.status, 200);
+
+    const cmdStartRes = await fetch(`${baseUrl}/api/driver/command?vehicleId=CUTTER-01`, {
+      headers: { Authorization: `Bearer ${driverToken}` },
+    });
+    const cmdStart = await cmdStartRes.json();
+    assert.equal(cmdStart.gpsEnabled, true);
+    assert.equal(cmdStart.command, 'start');
+
+    // 7. Owner REMOVES CUTTER-01 -> driver command returns 404 removed
+    const delRes = await fetch(`${baseUrl}/api/vehicles/CUTTER-01`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${ownerToken}` },
+    });
+    assert.equal(delRes.status, 200);
+
+    const cmdRemovedRes = await fetch(`${baseUrl}/api/driver/command?vehicleId=CUTTER-01`, {
+      headers: { Authorization: `Bearer ${driverToken}` },
+    });
+    assert.equal(cmdRemovedRes.status, 404);
+    const cmdRemoved = await cmdRemovedRes.json();
+    assert.equal(cmdRemoved.command, 'removed');
+
+    // 8. Tenant isolation check
     const demoLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

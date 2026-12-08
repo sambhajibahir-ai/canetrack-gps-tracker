@@ -139,6 +139,7 @@
         const load = LOAD_LABELS[v.loadStatus] || v.loadStatus || 'Idle';
         const selectedClass = v.id === state.selectedId ? 'selected' : '';
         const statusClass = `status-${v.connectionStatus || 'offline'}`;
+        const gpsOn = v.gpsEnabled !== false;
         return `
           <div class="vehicle-card ${selectedClass}" data-id="${escapeHtml(v.id)}">
             <div class="card-top">
@@ -159,6 +160,25 @@
               <span>📦 ${escapeHtml(load)}</span>
               <span>🔋 ${escapeHtml(bat)}</span>
               <span>🕒 ${formatTimeAgo(loc?.timestamp)}</span>
+            </div>
+            <div class="card-controls">
+              <span class="gps-state ${gpsOn ? 'on' : 'off'}">
+                ${gpsOn ? '● Phone GPS ON' : '■ Stopped by Owner'}
+              </span>
+              <div style="display:flex;gap:6px;">
+                <button
+                  class="btn btn-small ${gpsOn ? 'btn-danger' : 'btn-primary'}"
+                  data-action="toggle-gps"
+                  data-id="${escapeHtml(v.id)}"
+                  type="button"
+                >${gpsOn ? 'Stop GPS' : 'Start GPS'}</button>
+                <button
+                  class="btn btn-small btn-secondary"
+                  data-action="remove-veh"
+                  data-id="${escapeHtml(v.id)}"
+                  type="button"
+                >Remove</button>
+              </div>
             </div>
           </div>
         `;
@@ -381,6 +401,11 @@
       v.pairingCode || '------'
     }`;
 
+    const gpsOn = v.gpsEnabled !== false;
+    const btnToggleGps = document.getElementById('btnToggleGps');
+    btnToggleGps.textContent = gpsOn ? 'Stop Driver GPS' : 'Start Driver GPS';
+    btnToggleGps.className = `btn btn-small ${gpsOn ? 'btn-danger' : 'btn-primary'}`;
+
     detailCard.classList.remove('hidden');
   }
 
@@ -428,8 +453,50 @@
     updateSimulatorButton();
   }
 
+  async function setVehicleGpsEnabled(vehicleId, enabled) {
+    const res = await apiFetch(
+      `/api/vehicles/${encodeURIComponent(vehicleId)}/gps-control`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ gpsEnabled: enabled }),
+      }
+    );
+    if (res.ok) {
+      const data = await res.json();
+      const existing = state.vehicles.get(vehicleId) || {};
+      state.vehicles.set(vehicleId, { ...existing, ...data.vehicle });
+      renderAll();
+    }
+  }
+
+  async function removeVehicleById(vehicleId) {
+    const res = await apiFetch(`/api/vehicles/${encodeURIComponent(vehicleId)}`, {
+      method: 'DELETE',
+    });
+    if (res.ok) {
+      state.vehicles.delete(vehicleId);
+      if (state.selectedId === vehicleId) {
+        state.selectedId = null;
+      }
+      renderAll();
+    }
+  }
+
   // Event Listeners
-  vehicleListEl.addEventListener('click', (e) => {
+  vehicleListEl.addEventListener('click', async (e) => {
+    const actionBtn = e.target.closest('[data-action]');
+    if (actionBtn) {
+      e.stopPropagation();
+      const id = actionBtn.dataset.id;
+      const v = state.vehicles.get(id);
+      if (actionBtn.dataset.action === 'toggle-gps' && v) {
+        await setVehicleGpsEnabled(id, v.gpsEnabled === false);
+      } else if (actionBtn.dataset.action === 'remove-veh') {
+        await removeVehicleById(id);
+      }
+      return;
+    }
     const card = e.target.closest('.vehicle-card');
     if (card) {
       selectVehicle(card.dataset.id, true);
@@ -494,22 +561,24 @@
     }
   });
 
+  document.getElementById('btnToggleGps').addEventListener('click', async () => {
+    if (!state.selectedId) return;
+    const v = state.vehicles.get(state.selectedId);
+    if (!v) return;
+    await setVehicleGpsEnabled(state.selectedId, v.gpsEnabled === false);
+  });
+
   document.getElementById('btnToggleTrail').addEventListener('click', () => {
     state.showTrail = !state.showTrail;
     document.getElementById('btnToggleTrail').textContent = state.showTrail
-      ? 'Hide Route Trail'
-      : 'Show Route Trail';
+      ? 'Hide Trail'
+      : 'Show Trail';
     loadAndDrawTrail(state.selectedId);
   });
 
   document.getElementById('btnDeleteVehicle').addEventListener('click', async () => {
     if (!state.selectedId) return;
-    await apiFetch(`/api/vehicles/${encodeURIComponent(state.selectedId)}`, {
-      method: 'DELETE',
-    });
-    state.vehicles.delete(state.selectedId);
-    state.selectedId = null;
-    renderAll();
+    await removeVehicleById(state.selectedId);
   });
 
   btnToggleSim.addEventListener('click', async () => {

@@ -366,6 +366,29 @@ body {
   color: #cbd5e1;
 }
 
+.card-controls {
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.gps-state {
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.gps-state.on {
+  color: var(--primary);
+}
+
+.gps-state.off {
+  color: #fca5a5;
+}
+
 .status-pill {
   display: inline-flex;
   align-items: center;
