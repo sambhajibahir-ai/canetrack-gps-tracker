@@ -467,3 +467,112 @@ test('admin console password gate manages clients, passwords, suspension, OTPs, 
     await cleanup();
   }
 });
+
+test('persists clients, vehicles, and tokens across serverless cold instances via Upstash Redis REST', async () => {
+  const http = require('node:http');
+  const kvStore = new Map();
+  const redisSrv = http.createServer((req, res) => {
+    if (req.headers.authorization !== 'Bearer test-token') {
+      res.writeHead(401);
+      res.end('Unauthorized');
+      return;
+    }
+    if (req.method === 'GET' && req.url.startsWith('/get/')) {
+      const key = decodeURIComponent(req.url.slice('/get/'.length));
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ result: kvStore.has(key) ? kvStore.get(key) : null }));
+      return;
+    }
+    if (req.method === 'POST') {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        const [cmd, key, val] = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        if (cmd === 'SET') {
+          kvStore.set(key, val);
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ result: 'OK' }));
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => redisSrv.listen(0, '127.0.0.1', resolve));
+  const redisUrl = `http://127.0.0.1:${redisSrv.address().port}`;
+
+  const prevUrl = process.env.UPSTASH_REDIS_REST_URL;
+  const prevTok = process.env.UPSTASH_REDIS_REST_TOKEN;
+  const prevSec = process.env.AUTH_SECRET;
+  process.env.UPSTASH_REDIS_REST_URL = redisUrl;
+  process.env.UPSTASH_REDIS_REST_TOKEN = 'test-token';
+  process.env.AUTH_SECRET = 'test-auth-secret-123';
+
+  const tmpDir1 = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-redis-1-'));
+  const tmpDir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-redis-2-'));
+  const app1 = createApp({ serverless: true, dataFile: path.join(tmpDir1, 'db.json') });
+  const app2 = createApp({ serverless: true, dataFile: path.join(tmpDir2, 'db.json') });
+  const srv1 = http.createServer(app1.handleRequest);
+  const srv2 = http.createServer(app2.handleRequest);
+  await new Promise((resolve) => srv1.listen(0, '127.0.0.1', resolve));
+  await new Promise((resolve) => srv2.listen(0, '127.0.0.1', resolve));
+  const url1 = `http://127.0.0.1:${srv1.address().port}`;
+  const url2 = `http://127.0.0.1:${srv2.address().port}`;
+
+  try {
+    // Instance 1: Admin creates client & vehicle
+    const adminLogin = await fetch(`${url1}/api/admin/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'ATB-123456789' }),
+    });
+    const { token: adminToken } = await adminLogin.json();
+
+    const createRes = await fetch(`${url1}/api/admin/clients`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ clientId: 'PERSIST-FARM', clientName: 'Persist Farm', password: 'pass' }),
+    });
+    assert.equal(createRes.status, 201);
+
+    await fetch(`${url1}/api/admin/clients/PERSIST-FARM/vehicles`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ id: 'CUTTER-77', name: 'Harvester 77', type: 'cutter' }),
+    });
+
+    // Instance 2 (cold/separate /tmp): sees persistence=redis, PERSIST-FARM, and CUTTER-77!
+    const health2 = await (await fetch(`${url2}/api/health`)).json();
+    assert.equal(health2.persistence, 'redis');
+
+    const ownerLogin2 = await fetch(`${url2}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clientId: 'PERSIST-FARM', password: 'pass' }),
+    });
+    assert.equal(ownerLogin2.status, 200);
+    const { token: ownerToken2 } = await ownerLogin2.json();
+
+    const vehs2 = await (
+      await fetch(`${url2}/api/vehicles`, { headers: { Authorization: `Bearer ${ownerToken2}` } })
+    ).json();
+    assert.equal(vehs2.vehicles.length, 1);
+    assert.equal(vehs2.vehicles[0].id, 'CUTTER-77');
+  } finally {
+    if (prevUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL;
+    else process.env.UPSTASH_REDIS_REST_URL = prevUrl;
+    if (prevTok === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN;
+    else process.env.UPSTASH_REDIS_REST_TOKEN = prevTok;
+    if (prevSec === undefined) delete process.env.AUTH_SECRET;
+    else process.env.AUTH_SECRET = prevSec;
+    await app1.close();
+    await app2.close();
+    await new Promise((r) => srv1.close(r));
+    await new Promise((r) => srv2.close(r));
+    await new Promise((r) => redisSrv.close(r));
+    fs.rmSync(tmpDir1, { recursive: true, force: true });
+    fs.rmSync(tmpDir2, { recursive: true, force: true });
+  }
+});

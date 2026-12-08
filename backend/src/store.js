@@ -181,6 +181,9 @@ class TrackingStore {
   }
 
   async syncBeforeRequest() {
+    if (!this.redis) {
+      this.redis = getRedisConfig();
+    }
     if (!this.redis) return;
     try {
       const res = await fetch(`${this.redis.url}/get/${encodeURIComponent(this.redisKey)}`, {
@@ -189,7 +192,11 @@ class TrackingStore {
       if (!res.ok) return;
       const data = await res.json();
       if (typeof data.result === 'string' && data.result.length > 0) {
-        this._applyParsedState(JSON.parse(data.result));
+        let parsed = JSON.parse(data.result);
+        if (typeof parsed === 'string') {
+          parsed = JSON.parse(parsed);
+        }
+        this._applyParsedState(parsed);
       }
     } catch (err) {
       console.error('Redis load warning:', err.message);
@@ -222,16 +229,22 @@ class TrackingStore {
     if (!this._dirty) return;
     this._dirty = false;
     this._writeSync();
+    if (!this.redis) {
+      this.redis = getRedisConfig();
+    }
     if (this.redis) {
       try {
-        await fetch(`${this.redis.url}/set/${encodeURIComponent(this.redisKey)}`, {
+        const res = await fetch(`${this.redis.url}`, {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${this.redis.token}`,
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify(JSON.stringify(this.state)),
+          body: JSON.stringify(['SET', this.redisKey, JSON.stringify(this.state)]),
         });
+        if (!res.ok) {
+          console.error('Redis save HTTP warning:', res.status);
+        }
       } catch (err) {
         console.error('Redis save warning:', err.message);
       }
