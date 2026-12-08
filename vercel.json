@@ -1,0 +1,11 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "version": 2,
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": "/api/index.js" },
+    { "source": "/driver", "destination": "/web-app/driver.html" },
+    { "source": "/driver/", "destination": "/web-app/driver.html" },
+    { "source": "/", "destination": "/web-app/index.html" },
+    { "source": "/(styles\\.css|app\\.js|driver\\.js|manifest\\.json)", "destination": "/web-app/$1" }
+  ]
+}

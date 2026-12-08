@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">CaneTrack Driver GPS</string>
+    <string name="notif_channel_name">Live Vehicle GPS Tracking</string>
+    <string name="status_active">Shift Active — Sending Live GPS</string>
+    <string name="status_stopped">Tracking Stopped</string>
+    <string name="btn_start_shift">Start Shift Tracking</string>
+    <string name="btn_stop_shift">Stop Shift Tracking</string>
+</resources>

@@ -1,0 +1,13 @@
+{
+  "name": "canetrack-gps-tracker",
+  "version": "1.0.0",
+  "private": true,
+  "description": "CaneTrack vehicle GPS tracking system for sugarcane cutter machines, tractors, and trucks",
+  "scripts": {
+    "start": "node backend/src/server.js",
+    "test": "node --test backend/tests/api.test.js"
+  },
+  "engines": {
+    "node": ">=18.x"
+  }
+}

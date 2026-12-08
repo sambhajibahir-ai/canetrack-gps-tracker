@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CaneTrack — Sugarcane Fleet & Vehicle GPS Dashboard</title>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    crossorigin=""
+  />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7z"/>
+            <circle cx="12" cy="9" r="2.5"/>
+          </svg>
+        </div>
+        <div>
+          <h1>CaneTrack GPS</h1>
+          <span class="subtitle">Sugarcane Cutter, Tractor &amp; Truck Live Tracker</span>
+        </div>
+      </div>
+
+      <div class="kpi-strip" id="kpiStrip">
+        <div class="kpi-pill">
+          <span class="kpi-label">Total</span>
+          <strong id="kpiTotal">0</strong>
+        </div>
+        <div class="kpi-pill kpi-online">
+          <span class="kpi-label">Online</span>
+          <strong id="kpiOnline">0</strong>
+        </div>
+        <div class="kpi-pill kpi-cutter">
+          <span class="kpi-label">Cutters</span>
+          <strong id="kpiCutters">0</strong>
+        </div>
+        <div class="kpi-pill kpi-tractor">
+          <span class="kpi-label">Tractors</span>
+          <strong id="kpiTractors">0</strong>
+        </div>
+        <div class="kpi-pill kpi-truck">
+          <span class="kpi-label">Trucks</span>
+          <strong id="kpiTrucks">0</strong>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <span class="stream-badge" id="streamBadge" title="Live telemetry stream status">
+          <span class="dot"></span>
+          <span id="streamText">Connecting...</span>
+        </span>
+        <button class="btn btn-secondary" id="btnToggleSim" type="button">
+          Start Demo Fleet
+        </button>
+        <button class="btn btn-secondary" id="btnAddGeofence" type="button">
+          + Field / Mill Zone
+        </button>
+        <button class="btn btn-primary" id="btnAddVehicle" type="button">
+          + Add Vehicle
+        </button>
+        <a class="btn btn-outline" href="/driver" target="_blank" rel="noopener">
+          Driver Phone App
+        </a>
+      </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="workspace">
+      <!-- Left Fleet Sidebar -->
+      <aside class="sidebar">
+        <div class="sidebar-controls">
+          <input
+            type="search"
+            id="searchInput"
+            class="search-input"
+            placeholder="Search machine, truck, plate, driver..."
+          />
+          <div class="filter-tabs" id="filterTabs">
+            <button class="tab active" data-type="all" type="button">All</button>
+            <button class="tab" data-type="cutter" type="button">Cutters</button>
+            <button class="tab" data-type="tractor" type="button">Tractors</button>
+            <button class="tab" data-type="truck" type="button">Trucks</button>
+          </div>
+        </div>
+
+        <div class="vehicle-list" id="vehicleList">
+          <div class="empty-state">
+            No vehicles registered yet.<br />
+            Click <strong>+ Add Vehicle</strong> or <strong>Start Demo Fleet</strong>.
+          </div>
+        </div>
+      </aside>
+
+      <!-- Map & Overlay Panels -->
+      <section class="map-stage">
+        <div id="map" class="map-container"></div>
+        <canvas id="fallbackMap" class="fallback-canvas hidden"></canvas>
+
+        <!-- Map Legend -->
+        <div class="map-legend">
+          <span class="legend-item"><i class="swatch swatch-cutter"></i> Cutter Machine</span>
+          <span class="legend-item"><i class="swatch swatch-tractor"></i> Tractor</span>
+          <span class="legend-item"><i class="swatch swatch-truck"></i> Cane Truck</span>
+          <span class="legend-item"><i class="swatch swatch-field"></i> Field / Mill Zone</span>
+        </div>
+
+        <!-- Selected Vehicle Drawer -->
+        <div class="detail-card hidden" id="detailCard">
+          <div class="detail-header">
+            <div>
+              <span class="type-badge" id="detailType">CUTTER</span>
+              <h2 id="detailName">Vehicle Name</h2>
+              <p class="muted" id="detailDriver">Driver • Plate</p>
+            </div>
+            <button class="icon-btn" id="btnCloseDetail" type="button" title="Close">&times;</button>
+          </div>
+
+          <div class="detail-grid">
+            <div class="metric">
+              <span>Speed</span>
+              <strong id="detailSpeed">0 km/h</strong>
+            </div>
+            <div class="metric">
+              <span>Load Status</span>
+              <strong id="detailLoad">Idle</strong>
+            </div>
+            <div class="metric">
+              <span>Phone Battery</span>
+              <strong id="detailBattery">--%</strong>
+            </div>
+            <div class="metric">
+              <span>Distance Tracked</span>
+              <strong id="detailDistance">0.0 km</strong>
+            </div>
+            <div class="metric">
+              <span>Coordinates</span>
+              <strong id="detailCoords">--</strong>
+            </div>
+            <div class="metric">
+              <span>Last Update</span>
+              <strong id="detailLastSeen">Never</strong>
+            </div>
+          </div>
+
+          <div class="pairing-box">
+            <div>
+              <span class="pairing-label">Android Driver App Vehicle ID</span>
+              <code id="detailVehicleId">VEH-01</code>
+            </div>
+            <button class="btn btn-small btn-secondary" id="btnCopyId" type="button">Copy ID</button>
+          </div>
+
+          <div class="detail-actions">
+            <button class="btn btn-small btn-secondary" id="btnToggleTrail" type="button">
+              Hide Route Trail
+            </button>
+            <button class="btn btn-small btn-danger" id="btnDeleteVehicle" type="button">
+              Remove Vehicle
+            </button>
+          </div>
+        </div>
+
+        <!-- Alerts Drawer -->
+        <div class="alerts-panel" id="alertsPanel">
+          <div class="alerts-header">
+            <h3>Live Alerts &amp; Geofence Events</h3>
+            <span class="badge-count" id="alertCount">0</span>
+          </div>
+          <ul class="alerts-list" id="alertsList">
+            <li class="muted">Waiting for fleet telemetry...</li>
+          </ul>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Add Vehicle Modal -->
+  <div class="modal-backdrop hidden" id="vehicleModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>Register Machine / Truck</h3>
+        <button class="icon-btn" data-close="vehicleModal" type="button">&times;</button>
+      </div>
+      <form id="vehicleForm" class="modal-form">
+        <label>
+          Vehicle ID (entered on Driver's Android Phone)
+          <input type="text" name="id" required placeholder="e.g. CUTTER-01 or TRUCK-MH12" />
+        </label>
+        <label>
+          Vehicle Name
+          <input type="text" name="name" required placeholder="e.g. John Deere Harvester #1" />
+        </label>
+        <div class="form-row">
+          <label>
+            Vehicle Type
+            <select name="type">
+              <option value="cutter">Sugarcane Cutter Machine</option>
+              <option value="tractor">Tractor (In-Field / Trolley)</option>
+              <option value="truck">Sugarcane Transport Truck</option>
+              <option value="support">Support / Fuel Vehicle</option>
+            </select>
+          </label>
+          <label>
+            Plate / Machine Number
+            <input type="text" name="plateNumber" placeholder="e.g. MH-12-HV-101" />
+          </label>
+        </div>
+        <div class="form-row">
+          <label>
+            Driver Name
+            <input type="text" name="driverName" required placeholder="e.g. Ramesh Patil" />
+          </label>
+          <label>
+            Driver Phone
+            <input type="tel" name="driverPhone" placeholder="+91 98230 00000" />
+          </label>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-secondary" data-close="vehicleModal" type="button">Cancel</button>
+          <button class="btn btn-primary" type="submit">Save Vehicle</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Add Geofence Modal -->
+  <div class="modal-backdrop hidden" id="geofenceModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>Add Sugarcane Field or Sugar Mill Zone</h3>
+        <button class="icon-btn" data-close="geofenceModal" type="button">&times;</button>
+      </div>
+      <form id="geofenceForm" class="modal-form">
+        <label>
+          Zone Name
+          <input type="text" name="name" required placeholder="e.g. East Plot B-4 or Sugar Mill" />
+        </label>
+        <div class="form-row">
+          <label>
+            Zone Type
+            <select name="kind">
+              <option value="field">Sugarcane Field</option>
+              <option value="mill">Sugar Mill / Weighbridge</option>
+              <option value="depot">Machine Parking / Depot</option>
+            </select>
+          </label>
+          <label>
+            Radius (meters)
+            <input type="number" name="radiusMeters" value="400" min="50" max="10000" required />
+          </label>
+        </div>
+        <div class="form-row">
+          <label>
+            Latitude
+            <input type="number" step="any" name="lat" id="gfLatInput" required value="18.5500" />
+          </label>
+          <label>
+            Longitude
+            <input type="number" step="any" name="lng" id="gfLngInput" required value="73.8300" />
+          </label>
+        </div>
+        <p class="hint">Tip: Current map center coordinates are pre-filled automatically.</p>
+        <div class="modal-footer">
+          <button class="btn btn-secondary" data-close="geofenceModal" type="button">Cancel</button>
+          <button class="btn btn-primary" type="submit">Create Zone</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    crossorigin=""
+  ></script>
+  <script src="/app.js"></script>
+</body>
+</html>

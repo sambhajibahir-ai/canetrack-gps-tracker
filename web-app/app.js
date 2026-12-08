@@ -1,0 +1,669 @@
+(() => {
+  'use strict';
+
+  const TYPE_META = {
+    cutter: { label: 'Cutter Machine', color: '#10b981', emoji: '🚜' },
+    tractor: { label: 'Tractor', color: '#38bdf8', emoji: '🛞' },
+    truck: { label: 'Cane Truck', color: '#f59e0b', emoji: '🚛' },
+    support: { label: 'Support', color: '#a78bfa', emoji: '🚙' },
+  };
+
+  const LOAD_LABELS = {
+    idle: 'Idle',
+    cutting: 'Cutting Cane',
+    loading: 'Loading Cane',
+    loaded_to_mill: 'Loaded → Mill',
+    unloading: 'Unloading at Mill',
+    returning_empty: 'Returning Empty',
+  };
+
+  const state = {
+    vehicles: new Map(),
+    geofences: [],
+    alerts: [],
+    filterType: 'all',
+    searchQuery: '',
+    selectedId: null,
+    showTrail: true,
+    simulatorRunning: false,
+    useLeaflet: typeof window.L !== 'undefined',
+  };
+
+  // DOM refs
+  const vehicleListEl = document.getElementById('vehicleList');
+  const searchInput = document.getElementById('searchInput');
+  const filterTabs = document.getElementById('filterTabs');
+  const streamBadge = document.getElementById('streamBadge');
+  const streamText = document.getElementById('streamText');
+  const btnToggleSim = document.getElementById('btnToggleSim');
+  const detailCard = document.getElementById('detailCard');
+  const alertsListEl = document.getElementById('alertsList');
+  const alertCountEl = document.getElementById('alertCount');
+
+  // Map setup
+  let map = null;
+  const markers = new Map();
+  const geofenceLayers = new Map();
+  let activeTrailLayer = null;
+  let hasFittedInitialBounds = false;
+
+  if (state.useLeaflet) {
+    map = L.map('map', { zoomControl: true }).setView([18.545, 73.83], 13);
+    const osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors',
+    });
+    const sat = L.tileLayer(
+      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+      {
+        maxZoom: 19,
+        attribution: 'Tiles &copy; Esri',
+      }
+    );
+    osm.addTo(map);
+    L.control.layers({ 'Street Map': osm, Satellite: sat }).addTo(map);
+  } else {
+    document.getElementById('map').classList.add('hidden');
+    document.getElementById('fallbackMap').classList.remove('hidden');
+  }
+
+  function formatTimeAgo(iso) {
+    if (!iso) return 'Never';
+    const diffSec = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000));
+    if (diffSec < 10) return 'Just now';
+    if (diffSec < 60) return `${diffSec}s ago`;
+    const mins = Math.round(diffSec / 60);
+    if (mins < 60) return `${mins}m ago`;
+    const hrs = Math.round(mins / 60);
+    return `${hrs}h ago`;
+  }
+
+  function escapeHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function updateKPIs() {
+    const all = Array.from(state.vehicles.values());
+    document.getElementById('kpiTotal').textContent = all.length;
+    document.getElementById('kpiOnline').textContent = all.filter(
+      (v) => v.connectionStatus === 'online'
+    ).length;
+    document.getElementById('kpiCutters').textContent = all.filter(
+      (v) => v.type === 'cutter'
+    ).length;
+    document.getElementById('kpiTractors').textContent = all.filter(
+      (v) => v.type === 'tractor'
+    ).length;
+    document.getElementById('kpiTrucks').textContent = all.filter(
+      (v) => v.type === 'truck'
+    ).length;
+  }
+
+  function renderVehicleList() {
+    const q = state.searchQuery.trim().toLowerCase();
+    const list = Array.from(state.vehicles.values()).filter((v) => {
+      if (state.filterType !== 'all' && v.type !== state.filterType) return false;
+      if (!q) return true;
+      return (
+        v.name.toLowerCase().includes(q) ||
+        v.id.toLowerCase().includes(q) ||
+        (v.driverName || '').toLowerCase().includes(q) ||
+        (v.plateNumber || '').toLowerCase().includes(q)
+      );
+    });
+
+    if (list.length === 0) {
+      vehicleListEl.innerHTML =
+        '<div class="empty-state">No matching vehicles.<br/>Click <strong>+ Add Vehicle</strong> or <strong>Start Demo Fleet</strong>.</div>';
+      return;
+    }
+
+    vehicleListEl.innerHTML = list
+      .map((v) => {
+        const meta = TYPE_META[v.type] || TYPE_META.cutter;
+        const loc = v.lastLocation;
+        const speed = loc ? `${loc.speedKmh} km/h` : '--';
+        const bat = loc && loc.batteryPct !== null ? `${loc.batteryPct}%` : '--';
+        const load = LOAD_LABELS[v.loadStatus] || v.loadStatus || 'Idle';
+        const selectedClass = v.id === state.selectedId ? 'selected' : '';
+        const statusClass = `status-${v.connectionStatus || 'offline'}`;
+        return `
+          <div class="vehicle-card ${selectedClass}" data-id="${escapeHtml(v.id)}">
+            <div class="card-top">
+              <div>
+                <h3 class="card-title">${meta.emoji} ${escapeHtml(v.name)}</h3>
+                <div class="card-sub">${escapeHtml(v.driverName || 'Unassigned')} • ${escapeHtml(
+          v.plateNumber || v.id
+        )}</div>
+              </div>
+              <span class="type-badge type-${escapeHtml(v.type)}">${escapeHtml(meta.label)}</span>
+            </div>
+            <div class="card-metrics">
+              <span class="status-pill ${statusClass}">
+                <span class="status-dot"></span>
+                ${escapeHtml(v.connectionStatus || 'never_seen')}
+              </span>
+              <span>⚡ ${escapeHtml(speed)}</span>
+              <span>📦 ${escapeHtml(load)}</span>
+              <span>🔋 ${escapeHtml(bat)}</span>
+              <span>🕒 ${formatTimeAgo(loc?.timestamp)}</span>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  function renderMarkers() {
+    if (!state.useLeaflet) {
+      drawFallbackCanvas();
+      return;
+    }
+
+    const activeIds = new Set();
+    const bounds = [];
+
+    for (const v of state.vehicles.values()) {
+      if (!v.lastLocation) continue;
+      activeIds.add(v.id);
+      const { lat, lng, speedKmh } = v.lastLocation;
+      bounds.push([lat, lng]);
+      const meta = TYPE_META[v.type] || TYPE_META.cutter;
+      const popupHtml = `
+        <strong>${escapeHtml(v.name)}</strong><br/>
+        Driver: ${escapeHtml(v.driverName || 'Driver')}<br/>
+        Status: ${escapeHtml(LOAD_LABELS[v.loadStatus] || v.loadStatus)}<br/>
+        Speed: ${speedKmh} km/h
+      `;
+
+      let marker = markers.get(v.id);
+      if (!marker) {
+        const icon = L.divIcon({
+          className: '',
+          html: `<div class="vehicle-pin" style="background:${meta.color}">${meta.emoji}</div>`,
+          iconSize: [34, 34],
+          iconAnchor: [17, 17],
+        });
+        marker = L.marker([lat, lng], { icon }).addTo(map);
+        marker.on('click', () => selectVehicle(v.id));
+        markers.set(v.id, marker);
+      } else {
+        marker.setLatLng([lat, lng]);
+      }
+      marker.bindTooltip(`${v.name} (${speedKmh} km/h)`, { direction: 'top', offset: [0, -14] });
+      marker.bindPopup(popupHtml);
+    }
+
+    for (const [id, marker] of markers.entries()) {
+      if (!activeIds.has(id)) {
+        map.removeLayer(marker);
+        markers.delete(id);
+      }
+    }
+
+    if (!hasFittedInitialBounds && bounds.length > 0) {
+      map.fitBounds(bounds, { padding: [50, 50], maxZoom: 15 });
+      hasFittedInitialBounds = true;
+    }
+  }
+
+  function renderGeofences() {
+    if (!state.useLeaflet) {
+      drawFallbackCanvas();
+      return;
+    }
+    for (const layer of geofenceLayers.values()) {
+      map.removeLayer(layer);
+    }
+    geofenceLayers.clear();
+
+    for (const gf of state.geofences) {
+      const color = gf.kind === 'mill' ? '#f59e0b' : gf.kind === 'depot' ? '#38bdf8' : '#a855f7';
+      const circle = L.circle([gf.lat, gf.lng], {
+        radius: gf.radiusMeters,
+        color,
+        fillColor: color,
+        fillOpacity: 0.12,
+        weight: 2,
+      })
+        .bindTooltip(`${gf.name} (${gf.radiusMeters}m)`)
+        .addTo(map);
+      geofenceLayers.set(gf.id, circle);
+    }
+  }
+
+  function drawFallbackCanvas() {
+    const canvas = document.getElementById('fallbackMap');
+    if (!canvas || canvas.classList.contains('hidden')) return;
+    const rect = canvas.parentElement.getBoundingClientRect();
+    canvas.width = rect.width || 800;
+    canvas.height = rect.height || 500;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#09131c';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // Grid
+    ctx.strokeStyle = '#172536';
+    ctx.lineWidth = 1;
+    for (let x = 0; x < canvas.width; x += 50) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, canvas.height);
+      ctx.stroke();
+    }
+    for (let y = 0; y < canvas.height; y += 50) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(canvas.width, y);
+      ctx.stroke();
+    }
+
+    const pts = [];
+    for (const v of state.vehicles.values()) {
+      if (v.lastLocation) pts.push(v.lastLocation);
+    }
+    for (const gf of state.geofences) {
+      pts.push(gf);
+    }
+    if (pts.length === 0) return;
+
+    const lats = pts.map((p) => p.lat);
+    const lngs = pts.map((p) => p.lng);
+    const minLat = Math.min(...lats) - 0.01;
+    const maxLat = Math.max(...lats) + 0.01;
+    const minLng = Math.min(...lngs) - 0.01;
+    const maxLng = Math.max(...lngs) + 0.01;
+
+    const toXY = (lat, lng) => ({
+      x: ((lng - minLng) / Math.max(0.0001, maxLng - minLng)) * (canvas.width - 80) + 40,
+      y: (1 - (lat - minLat) / Math.max(0.0001, maxLat - minLat)) * (canvas.height - 80) + 40,
+    });
+
+    for (const gf of state.geofences) {
+      const { x, y } = toXY(gf.lat, gf.lng);
+      ctx.beginPath();
+      ctx.arc(x, y, 26, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(168, 85, 247, 0.16)';
+      ctx.fill();
+      ctx.strokeStyle = '#a855f7';
+      ctx.stroke();
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '11px sans-serif';
+      ctx.fillText(gf.name, x + 8, y - 8);
+    }
+
+    for (const v of state.vehicles.values()) {
+      if (!v.lastLocation) continue;
+      const { x, y } = toXY(v.lastLocation.lat, v.lastLocation.lng);
+      const meta = TYPE_META[v.type] || TYPE_META.cutter;
+      ctx.beginPath();
+      ctx.arc(x, y, 9, 0, Math.PI * 2);
+      ctx.fillStyle = meta.color;
+      ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.font = '12px sans-serif';
+      ctx.fillText(`${v.name} (${v.lastLocation.speedKmh} km/h)`, x + 12, y + 4);
+    }
+  }
+
+  async function loadAndDrawTrail(vehicleId) {
+    if (!state.useLeaflet || !map) return;
+    if (activeTrailLayer) {
+      map.removeLayer(activeTrailLayer);
+      activeTrailLayer = null;
+    }
+    if (!state.showTrail || !vehicleId) return;
+
+    try {
+      const res = await fetch(`/api/vehicles/${encodeURIComponent(vehicleId)}/history?limit=250`);
+      const data = await res.json();
+      const latlngs = (data.points || []).map((p) => [p.lat, p.lng]);
+      if (latlngs.length > 1) {
+        const v = state.vehicles.get(vehicleId);
+        const color = (TYPE_META[v?.type] || TYPE_META.cutter).color;
+        activeTrailLayer = L.polyline(latlngs, {
+          color,
+          weight: 4,
+          opacity: 0.75,
+          dashArray: '6 6',
+        }).addTo(map);
+      }
+    } catch {
+      // ignore trail fetch error
+    }
+  }
+
+  function renderDetailCard() {
+    if (!state.selectedId || !state.vehicles.has(state.selectedId)) {
+      detailCard.classList.add('hidden');
+      return;
+    }
+    const v = state.vehicles.get(state.selectedId);
+    const meta = TYPE_META[v.type] || TYPE_META.cutter;
+    const loc = v.lastLocation;
+
+    const badge = document.getElementById('detailType');
+    badge.textContent = meta.label;
+    badge.className = `type-badge type-${v.type}`;
+
+    document.getElementById('detailName').textContent = v.name;
+    document.getElementById('detailDriver').textContent = `${v.driverName || 'Driver'} • ${
+      v.plateNumber || 'No plate'
+    }`;
+    document.getElementById('detailSpeed').textContent = loc ? `${loc.speedKmh} km/h` : '--';
+    document.getElementById('detailLoad').textContent =
+      LOAD_LABELS[v.loadStatus] || v.loadStatus || 'Idle';
+    document.getElementById('detailBattery').textContent =
+      loc && loc.batteryPct !== null ? `${loc.batteryPct}%` : '--';
+    document.getElementById('detailDistance').textContent = `${(
+      (v.totalDistanceMeters || 0) / 1000
+    ).toFixed(2)} km`;
+    document.getElementById('detailCoords').textContent = loc
+      ? `${loc.lat.toFixed(5)}, ${loc.lng.toFixed(5)}`
+      : 'Waiting GPS';
+    document.getElementById('detailLastSeen').textContent = formatTimeAgo(loc?.timestamp);
+    document.getElementById('detailVehicleId').textContent = v.id;
+
+    detailCard.classList.remove('hidden');
+  }
+
+  function renderAlerts() {
+    alertCountEl.textContent = state.alerts.length;
+    if (state.alerts.length === 0) {
+      alertsListEl.innerHTML = '<li class="muted">No alerts yet.</li>';
+      return;
+    }
+    alertsListEl.innerHTML = state.alerts
+      .slice(0, 20)
+      .map(
+        (a) => `
+        <li class="alert-item ${escapeHtml(a.level || 'info')}">
+          <span>${escapeHtml(a.message)}</span>
+          <span class="alert-time">${formatTimeAgo(a.timestamp)}</span>
+        </li>
+      `
+      )
+      .join('');
+  }
+
+  function selectVehicle(id, centerOnMap = true) {
+    state.selectedId = id;
+    renderVehicleList();
+    renderDetailCard();
+    loadAndDrawTrail(id);
+    const v = state.vehicles.get(id);
+    if (centerOnMap && state.useLeaflet && v?.lastLocation) {
+      map.panTo([v.lastLocation.lat, v.lastLocation.lng]);
+    }
+  }
+
+  function updateSimulatorButton() {
+    btnToggleSim.textContent = state.simulatorRunning ? 'Stop Demo Fleet' : 'Start Demo Fleet';
+  }
+
+  function renderAll() {
+    updateKPIs();
+    renderVehicleList();
+    renderMarkers();
+    renderGeofences();
+    renderDetailCard();
+    renderAlerts();
+    updateSimulatorButton();
+  }
+
+  // Event Listeners
+  vehicleListEl.addEventListener('click', (e) => {
+    const card = e.target.closest('.vehicle-card');
+    if (card) {
+      selectVehicle(card.dataset.id, true);
+    }
+  });
+
+  searchInput.addEventListener('input', () => {
+    state.searchQuery = searchInput.value;
+    renderVehicleList();
+  });
+
+  filterTabs.addEventListener('click', (e) => {
+    const btn = e.target.closest('.tab');
+    if (!btn) return;
+    filterTabs.querySelectorAll('.tab').forEach((t) => t.classList.remove('active'));
+    btn.classList.add('active');
+    state.filterType = btn.dataset.type;
+    renderVehicleList();
+  });
+
+  document.getElementById('btnCloseDetail').addEventListener('click', () => {
+    state.selectedId = null;
+    if (activeTrailLayer && map) {
+      map.removeLayer(activeTrailLayer);
+      activeTrailLayer = null;
+    }
+    renderVehicleList();
+    renderDetailCard();
+  });
+
+  document.getElementById('btnCopyId').addEventListener('click', async () => {
+    if (!state.selectedId) return;
+    try {
+      await navigator.clipboard.writeText(state.selectedId);
+      document.getElementById('btnCopyId').textContent = 'Copied!';
+      setTimeout(() => {
+        document.getElementById('btnCopyId').textContent = 'Copy ID';
+      }, 1400);
+    } catch {
+      // ignore clipboard restrictions
+    }
+  });
+
+  document.getElementById('btnToggleTrail').addEventListener('click', () => {
+    state.showTrail = !state.showTrail;
+    document.getElementById('btnToggleTrail').textContent = state.showTrail
+      ? 'Hide Route Trail'
+      : 'Show Route Trail';
+    loadAndDrawTrail(state.selectedId);
+  });
+
+  document.getElementById('btnDeleteVehicle').addEventListener('click', async () => {
+    if (!state.selectedId) return;
+    await fetch(`/api/vehicles/${encodeURIComponent(state.selectedId)}`, {
+      method: 'DELETE',
+    });
+    state.vehicles.delete(state.selectedId);
+    state.selectedId = null;
+    renderAll();
+  });
+
+  btnToggleSim.addEventListener('click', async () => {
+    const endpoint = state.simulatorRunning ? '/api/simulator/stop' : '/api/simulator/start';
+    const res = await fetch(endpoint, { method: 'POST' });
+    const data = await res.json();
+    state.simulatorRunning = Boolean(data.running);
+    updateSimulatorButton();
+    if (state.serverless) {
+      await fetchSnapshot();
+    }
+  });
+
+  // Modals
+  function openModal(id) {
+    document.getElementById(id).classList.remove('hidden');
+  }
+  function closeModal(id) {
+    document.getElementById(id).classList.add('hidden');
+  }
+
+  document.querySelectorAll('[data-close]').forEach((btn) => {
+    btn.addEventListener('click', () => closeModal(btn.dataset.close));
+  });
+
+  document.getElementById('btnAddVehicle').addEventListener('click', () => openModal('vehicleModal'));
+  document.getElementById('btnAddGeofence').addEventListener('click', () => {
+    if (map) {
+      const center = map.getCenter();
+      document.getElementById('gfLatInput').value = center.lat.toFixed(5);
+      document.getElementById('gfLngInput').value = center.lng.toFixed(5);
+    }
+    openModal('geofenceModal');
+  });
+
+  document.getElementById('vehicleForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target;
+    const payload = Object.fromEntries(new FormData(form).entries());
+    const res = await fetch('/api/vehicles', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      state.vehicles.set(data.vehicle.id, {
+        ...data.vehicle,
+        connectionStatus: 'never_seen',
+      });
+      form.reset();
+      closeModal('vehicleModal');
+      selectVehicle(data.vehicle.id, false);
+      renderAll();
+    }
+  });
+
+  document.getElementById('geofenceForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target;
+    const payload = Object.fromEntries(new FormData(form).entries());
+    const res = await fetch('/api/geofences', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      state.geofences.push(data.geofence);
+      form.reset();
+      closeModal('geofenceModal');
+      renderGeofences();
+    }
+  });
+
+  function applySnapshot(data) {
+    state.vehicles.clear();
+    for (const v of data.vehicles || []) {
+      state.vehicles.set(v.id, v);
+    }
+    state.geofences = data.geofences || [];
+    state.alerts = data.alerts || [];
+    state.simulatorRunning = Boolean(data.simulatorRunning);
+    renderAll();
+    if (state.selectedId) {
+      loadAndDrawTrail(state.selectedId);
+    }
+  }
+
+  async function fetchSnapshot() {
+    try {
+      const res = await fetch('/api/snapshot');
+      if (!res.ok) throw new Error('Snapshot failed');
+      const data = await res.json();
+      streamBadge.classList.add('connected');
+      streamText.textContent = state.serverless ? 'Live (Cloud)' : 'Live';
+      applySnapshot(data);
+    } catch {
+      streamBadge.classList.remove('connected');
+      streamText.textContent = 'Reconnecting...';
+    }
+  }
+
+  // Real-time SSE connection (local) or Snapshot polling (Vercel serverless)
+  function connectStream() {
+    const es = new EventSource('/api/tracking/stream');
+
+    es.onopen = () => {
+      streamBadge.classList.add('connected');
+      streamText.textContent = 'Live';
+    };
+
+    es.onerror = () => {
+      streamBadge.classList.remove('connected');
+      streamText.textContent = 'Reconnecting...';
+    };
+
+    es.addEventListener('snapshot', (e) => {
+      applySnapshot(JSON.parse(e.data));
+    });
+
+    es.addEventListener('location', (e) => {
+      const data = JSON.parse(e.data);
+      if (data.vehicle) {
+        state.vehicles.set(data.vehicle.id, data.vehicle);
+        updateKPIs();
+        renderVehicleList();
+        renderMarkers();
+        if (state.selectedId === data.vehicle.id) {
+          renderDetailCard();
+          loadAndDrawTrail(data.vehicle.id);
+        }
+      }
+    });
+
+    es.addEventListener('vehicles', (e) => {
+      const data = JSON.parse(e.data);
+      state.vehicles.clear();
+      for (const v of data.vehicles || []) {
+        state.vehicles.set(v.id, v);
+      }
+      renderAll();
+    });
+
+    es.addEventListener('geofences', (e) => {
+      const data = JSON.parse(e.data);
+      state.geofences = data.geofences || [];
+      renderGeofences();
+    });
+
+    es.addEventListener('alert', (e) => {
+      const alert = JSON.parse(e.data);
+      state.alerts.unshift(alert);
+      if (state.alerts.length > 50) state.alerts.length = 50;
+      renderAlerts();
+    });
+
+    es.addEventListener('simulator', (e) => {
+      const data = JSON.parse(e.data);
+      state.simulatorRunning = Boolean(data.running);
+      updateSimulatorButton();
+    });
+  }
+
+  async function initLiveSync() {
+    try {
+      const res = await fetch('/api/health');
+      if (res.ok) {
+        const health = await res.json();
+        state.serverless = Boolean(health.serverless);
+      }
+    } catch {
+      state.serverless = false;
+    }
+
+    if (state.serverless) {
+      await fetchSnapshot();
+      setInterval(fetchSnapshot, 2500);
+    } else {
+      connectStream();
+    }
+  }
+
+  // Refresh relative timestamps every 15s
+  setInterval(() => {
+    renderVehicleList();
+    renderDetailCard();
+  }, 15000);
+
+  initLiveSync();
+})();

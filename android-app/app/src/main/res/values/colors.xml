@@ -1,0 +1,7 @@
+<resources>
+    <color name="bg_dark">#0B1117</color>
+    <color name="surface_dark">#131C26</color>
+    <color name="primary_green">#10B981</color>
+    <color name="text_primary">#EEF4FA</color>
+    <color name="text_muted">#8EA3B8</color>
+</resources>

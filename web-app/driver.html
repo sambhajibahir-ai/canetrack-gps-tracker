@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#10b981" />
+  <link rel="manifest" href="/manifest.json" />
+  <title>CaneTrack Driver — Android GPS Tracker</title>
+  <style>
+    :root {
+      --bg: #0b1117;
+      --surface: #131c26;
+      --surface-2: #1b2735;
+      --border: #2a394b;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --primary: #10b981;
+      --danger: #ef4444;
+      --warning: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 16px;
+      min-height: 100vh;
+    }
+    .container {
+      max-width: 480px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .header h1 {
+      margin: 0;
+      font-size: 20px;
+    }
+    .header a {
+      color: var(--primary);
+      font-size: 13px;
+      text-decoration: none;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    label {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    input, select {
+      width: 100%;
+      padding: 11px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 15px;
+    }
+    .row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    .status-banner {
+      border-radius: 12px;
+      padding: 14px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .status-banner.active {
+      border-color: var(--primary);
+      background: rgba(16, 185, 129, 0.14);
+    }
+    .big-btn {
+      width: 100%;
+      padding: 16px;
+      border-radius: 12px;
+      border: none;
+      font-size: 17px;
+      font-weight: 700;
+      cursor: pointer;
+      color: #052e16;
+      background: var(--primary);
+    }
+    .big-btn.stop {
+      background: var(--danger);
+      color: #fff;
+    }
+    .sub-btn {
+      width: 100%;
+      padding: 11px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .load-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+    }
+    .load-btn {
+      padding: 10px 8px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .load-btn.active {
+      border-color: var(--primary);
+      background: rgba(16, 185, 129, 0.22);
+      color: #a7f3d0;
+    }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+    }
+    .stat {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px;
+    }
+    .stat span {
+      display: block;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .stat strong {
+      font-size: 15px;
+    }
+    .note {
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.5;
+      margin: 0;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div>
+        <h1>CaneTrack Driver</h1>
+        <span class="note">Android Phone GPS Transmitter</span>
+      </div>
+      <a href="/">Owner Map &rarr;</a>
+    </div>
+
+    <div class="status-banner" id="statusBanner">
+      <div>
+        <strong id="statusTitle">Tracking Stopped</strong>
+        <div class="note" id="statusSub">Press Start Shift to share live GPS</div>
+      </div>
+      <span id="queueBadge" class="note">Queue: 0</span>
+    </div>
+
+    <div class="card">
+      <label>
+        Vehicle ID (must match Owner Dashboard)
+        <input type="text" id="vehicleId" placeholder="e.g. CUTTER-01 or TRUCK-01" />
+      </label>
+      <div class="row">
+        <label>
+          Vehicle Type
+          <select id="vehicleType">
+            <option value="cutter">Cutter Machine</option>
+            <option value="tractor">Tractor</option>
+            <option value="truck">Sugarcane Truck</option>
+            <option value="support">Support Vehicle</option>
+          </select>
+        </label>
+        <label>
+          Vehicle Name
+          <input type="text" id="vehicleName" placeholder="Harvester #1" />
+        </label>
+      </div>
+      <div class="row">
+        <label>
+          Driver Name
+          <input type="text" id="driverName" placeholder="Your Name" />
+        </label>
+        <label>
+          Plate Number
+          <input type="text" id="plateNumber" placeholder="MH-12-..." />
+        </label>
+      </div>
+    </div>
+
+    <div class="card">
+      <label>Current Work / Sugarcane Load Status</label>
+      <div class="load-grid" id="loadGrid">
+        <button class="load-btn" data-status="cutting" type="button">Cutting Cane</button>
+        <button class="load-btn" data-status="loading" type="button">Loading Cane</button>
+        <button class="load-btn" data-status="loaded_to_mill" type="button">Loaded → Mill</button>
+        <button class="load-btn" data-status="unloading" type="button">Unloading</button>
+        <button class="load-btn" data-status="returning_empty" type="button">Returning Empty</button>
+        <button class="load-btn active" data-status="idle" type="button">Idle / Parked</button>
+      </div>
+    </div>
+
+    <button class="big-btn" id="btnToggleTrack" type="button">Start Shift Tracking</button>
+    <button class="sub-btn" id="btnManualPing" type="button">Send Single GPS Ping Now</button>
+
+    <div class="stats">
+      <div class="stat">
+        <span>Coordinates</span>
+        <strong id="statCoords">--</strong>
+      </div>
+      <div class="stat">
+        <span>Speed</span>
+        <strong id="statSpeed">0 km/h</strong>
+      </div>
+      <div class="stat">
+        <span>GPS Accuracy</span>
+        <strong id="statAcc">-- m</strong>
+      </div>
+      <div class="stat">
+        <span>Last Sent</span>
+        <strong id="statSent">Never</strong>
+      </div>
+    </div>
+
+    <p class="note">
+      Note: For continuous background GPS even when the phone screen is locked, install the native
+      Android APK from the <code>android-app/</code> project. On mobile browsers, keep this page open
+      (Screen Wake Lock will keep it awake during tracking).
+    </p>
+  </div>
+
+  <script src="/driver.js"></script>
+</body>
+</html>
