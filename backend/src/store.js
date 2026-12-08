@@ -64,7 +64,7 @@ function createWorkspace(clientId, clientName, passwordHash, extra = {}) {
     clientId,
     clientName: String(clientName || clientId).trim(),
     passwordHash,
-    active: extra.active !== undefined ? Boolean(extra.active) : true,
+    active: extra.active !== undefined ? Boolean(extra.active) : false,
     contactPhone: String(extra.contactPhone || '').trim(),
     notes: String(extra.notes || '').trim(),
     createdAt: new Date().toISOString(),
@@ -102,7 +102,9 @@ function createWorkspace(clientId, clientName, passwordHash, extra = {}) {
 }
 
 function defaultState() {
-  const demo = createWorkspace('DEMO', 'Demo Fleet', hashPassword('demo123'));
+  const demo = createWorkspace('DEMO', 'Demo Fleet', hashPassword('demo123'), {
+    active: true,
+  });
   demo.driverOtps.push({
     code: '123456',
     vehicleId: 'ANY',
@@ -357,25 +359,29 @@ class TrackingStore {
     if (!ws) {
       throw Object.assign(new Error('Invalid Client Code or credentials'), { statusCode: 401 });
     }
-    if (ws.active === false) {
-      throw Object.assign(new Error('Client workspace is suspended by Admin'), {
-        statusCode: 403,
-      });
-    }
+    let authenticated = false;
     if (password && verifyPassword(password, ws.passwordHash)) {
-      return { clientId: ws.clientId, clientName: ws.clientName };
-    }
-    if (otp) {
+      authenticated = true;
+    } else if (otp) {
       const now = Date.now();
       ws.ownerOtps = (ws.ownerOtps || []).filter((item) => item.expiresAt > now);
       const matchIdx = ws.ownerOtps.findIndex((item) => constantTimeMatch(otp, item.code));
       if (matchIdx !== -1) {
         ws.ownerOtps.splice(matchIdx, 1);
         this._scheduleSave();
-        return { clientId: ws.clientId, clientName: ws.clientName };
+        authenticated = true;
       }
     }
-    throw Object.assign(new Error('Invalid Client Code, password, or OTP'), { statusCode: 401 });
+    if (!authenticated) {
+      throw Object.assign(new Error('Invalid Client Code, password, or OTP'), { statusCode: 401 });
+    }
+    if (ws.active === false) {
+      throw Object.assign(
+        new Error('Account is suspended / pending Admin approval. Ask ATB Admin to allow access.'),
+        { statusCode: 403 }
+      );
+    }
+    return { clientId: ws.clientId, clientName: ws.clientName };
   }
 
   generateOwnerOtp(clientId) {

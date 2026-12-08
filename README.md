@@ -79,7 +79,7 @@ This project includes `vercel.json` and `api/index.js` so you can deploy directl
 ## 5. Client-Specific Password & 6-Digit OTP Access
 
 - **Owner Dashboard (`/`)**:
-  - Click **New Client Setup** to create an isolated workspace with a **Client Code** (e.g. `PATIL-FARM`) and **Owner Password**, or click **Open Demo Fleet (`DEMO` / `demo123`)** to test immediately.
+  - Click **New Client Setup** to request an isolated workspace with a **Client Code** (e.g. `PATIL-FARM`) and **Owner Password** (new signups start **Suspended / Pending Admin Approval** until an Admin enables them at `/admin`), or click **Open Demo Fleet (`DEMO` / `demo123`)** to test immediately.
   - Use **Access & OTP** in the top bar to generate a **6-digit Owner Login OTP** (15-min single-use) or a **6-digit Driver Pairing OTP** (24h).
 - **Driver Apps (`/driver` and `android-app/`)**:
   - Drivers enter the **Client Code**, **Vehicle ID**, and the **6-digit Driver OTP** shown on the Owner Dashboard (for `DEMO`, the standing driver OTP is `123456`).

@@ -900,6 +900,7 @@
   const registerForm = document.getElementById('registerForm');
   const loginError = document.getElementById('loginError');
   const registerError = document.getElementById('registerError');
+  const registerSuccess = document.getElementById('registerSuccess');
 
   authTabs.addEventListener('click', (e) => {
     const btn = e.target.closest('.tab');
@@ -911,6 +912,7 @@
     registerForm.classList.toggle('hidden', mode !== 'register');
     loginError.classList.add('hidden');
     registerError.classList.add('hidden');
+    registerSuccess.classList.add('hidden');
   });
 
   async function loginWithCredentials(clientId, secret) {
@@ -948,6 +950,7 @@
   registerForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     registerError.classList.add('hidden');
+    registerSuccess.classList.add('hidden');
     const payload = Object.fromEntries(new FormData(registerForm).entries());
     const res = await fetch('/api/auth/register-client', {
       method: 'POST',
@@ -961,6 +964,14 @@
       return;
     }
     registerForm.reset();
+    if (data.pendingApproval || !data.token) {
+      registerSuccess.textContent =
+        data.message ||
+        'Account created in Suspended mode. Ask ATB Admin to allow access before signing in.';
+      registerSuccess.classList.remove('hidden');
+      document.getElementById('loginClientId').value = data.client?.clientId || '';
+      return;
+    }
     saveAuthSession(data.token, data.client);
     await startLiveSync();
   });

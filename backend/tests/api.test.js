@@ -53,7 +53,7 @@ test('serves owner dashboard, driver PWA, and ATB logo without legal text', asyn
 test('enforces owner-only vehicle add/remove and remote GPS start/stop control', async () => {
   const { baseUrl, cleanup } = await startTestServer();
   try {
-    // 1. Register client PATIL-FARM
+    // 1. Self-registered client PATIL-FARM starts in Suspended (pending Admin approval) state
     const regRes = await fetch(`${baseUrl}/api/auth/register-client`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -64,7 +64,44 @@ test('enforces owner-only vehicle add/remove and remote GPS start/stop control',
       }),
     });
     assert.equal(regRes.status, 201);
-    const { token: ownerToken } = await regRes.json();
+    const regData = await regRes.json();
+    assert.equal(regData.pendingApproval, true);
+    assert.equal(regData.client.active, false);
+    assert.equal(regData.token, undefined);
+
+    // Owner login blocked (403) until Admin allows access
+    const pendingLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clientId: 'PATIL-FARM', password: 'patil-secret' }),
+    });
+    assert.equal(pendingLoginRes.status, 403);
+
+    // Admin logs in and activates PATIL-FARM
+    const adminLoginRes = await fetch(`${baseUrl}/api/admin/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'ATB-123456789' }),
+    });
+    const { token: adminToken } = await adminLoginRes.json();
+    const allowRes = await fetch(`${baseUrl}/api/admin/clients/PATIL-FARM`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({ active: true }),
+    });
+    assert.equal(allowRes.status, 200);
+
+    // Now owner can log in
+    const ownerLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clientId: 'PATIL-FARM', password: 'patil-secret' }),
+    });
+    assert.equal(ownerLoginRes.status, 200);
+    const { token: ownerToken } = await ownerLoginRes.json();
 
     // Generate fleet-wide driver OTP
     const fleetOtpRes = await fetch(`${baseUrl}/api/auth/driver-otp`, {

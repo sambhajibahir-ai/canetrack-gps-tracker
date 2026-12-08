@@ -339,11 +339,16 @@
           <input type="text" name="clientName" required placeholder="e.g. Patil Sugarcane Fleet" />
         </label>
         <label>
+          Contact Phone (for Admin approval)
+          <input type="tel" name="contactPhone" placeholder="+91 98230 00000" />
+        </label>
+        <label>
           Set Owner Password (min 4 chars)
           <input type="password" name="password" required minlength="4" placeholder="Create access password" />
         </label>
         <p class="auth-error hidden" id="registerError"></p>
-        <button class="btn btn-primary" type="submit">Create Client Workspace</button>
+        <p class="auth-success hidden" id="registerSuccess"></p>
+        <button class="btn btn-primary" type="submit">Request Client Access</button>
       </form>
     </div>
   </div>

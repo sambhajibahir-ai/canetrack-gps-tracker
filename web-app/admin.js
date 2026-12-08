@@ -60,6 +60,7 @@
 
     document.getElementById('kpiClients').textContent = state.clients.length;
     document.getElementById('kpiActive').textContent = state.clients.filter((c) => c.active).length;
+    document.getElementById('kpiSuspended').textContent = state.clients.filter((c) => !c.active).length;
     document.getElementById('kpiVehicles').textContent = state.clients.reduce(
       (sum, c) => sum + (c.vehiclesCount || 0),
       0
@@ -113,8 +114,9 @@
         const selectedClass = c.clientId === state.selectedClientId ? 'selected' : '';
         const statusPill = c.active
           ? '<span class="pill-active">Active</span>'
-          : '<span class="pill-suspended">Suspended</span>';
-        const toggleLabel = c.active ? 'Suspend' : 'Activate';
+          : '<span class="pill-suspended">Suspended / Pending</span>';
+        const toggleLabel = c.active ? 'Suspend' : 'Allow / Activate';
+        const toggleClass = c.active ? 'btn-secondary' : 'btn-primary';
         const deleteDisabled = c.clientId === 'DEMO' ? 'disabled' : '';
         return `
           <tr class="${selectedClass}" data-cid="${escapeHtml(c.clientId)}">
@@ -128,7 +130,7 @@
             <td>
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
                 <button class="btn btn-small btn-primary" data-act="inspect" data-cid="${escapeHtml(c.clientId)}" type="button">Manage</button>
-                <button class="btn btn-small btn-secondary" data-act="toggle-active" data-cid="${escapeHtml(c.clientId)}" type="button">${toggleLabel}</button>
+                <button class="btn btn-small ${toggleClass}" data-act="toggle-active" data-cid="${escapeHtml(c.clientId)}" type="button">${toggleLabel}</button>
                 <button class="btn btn-small btn-danger" data-act="delete" data-cid="${escapeHtml(c.clientId)}" type="button" ${deleteDisabled}>Delete</button>
               </div>
             </td>

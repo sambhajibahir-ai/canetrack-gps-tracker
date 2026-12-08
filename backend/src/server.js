@@ -476,13 +476,15 @@ function createApp(options = {}) {
           clientId: body.clientId,
           clientName: body.clientName,
           password: body.password,
+          contactPhone: body.contactPhone,
+          active: false,
         });
         await store.saveIfDirty();
-        const token = signToken(
-          { role: 'owner', clientId: client.clientId, clientName: client.clientName },
-          store.getAuthSecret()
-        );
-        sendJson(res, 201, { token, client });
+        sendJson(res, 201, {
+          pendingApproval: true,
+          client,
+          message: `Client "${client.clientId}" registered in Suspended mode. Ask ATB Admin to activate it before logging in.`,
+        });
         return;
       }
 
