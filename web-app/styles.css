@@ -54,13 +54,21 @@ body {
 }
 
 .brand-logo {
-  width: 38px;
-  height: 38px;
+  width: 40px;
+  height: 40px;
   border-radius: 10px;
-  background: linear-gradient(135deg, #10b981, #047857);
+  background: #0a0f24;
+  border: 1px solid var(--border);
   display: grid;
   place-items: center;
-  color: #fff;
+  text-decoration: none;
+  flex-shrink: 0;
+}
+
+.brand-by {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--primary);
 }
 
 .brand h1 {
@@ -259,6 +267,43 @@ body {
   padding: 32px 14px;
   font-size: 13px;
   line-height: 1.6;
+}
+
+.sidebar-footer {
+  border-top: 1px solid var(--border);
+  background: #0f1720;
+  padding: 10px 12px;
+  font-size: 11px;
+  color: var(--muted);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.sidebar-footer .legal-brand {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text);
+  font-size: 12px;
+}
+
+.sidebar-footer p {
+  margin: 0;
+  line-height: 1.4;
+}
+
+.sidebar-footer a {
+  color: var(--primary);
+  text-decoration: none;
+}
+
+.sidebar-footer a:hover {
+  text-decoration: underline;
+}
+
+.sidebar-footer .copyright {
+  color: #cbd5e1;
 }
 
 .vehicle-card {

@@ -30,11 +30,18 @@ test('serves owner web dashboard and driver mobile PWA', async () => {
     assert.equal(ownerRes.status, 200);
     const ownerHtml = await ownerRes.text();
     assert.match(ownerHtml, /CaneTrack GPS/);
+    assert.match(ownerHtml, /ATB Software/);
 
     const driverRes = await fetch(`${baseUrl}/driver`);
     assert.equal(driverRes.status, 200);
     const driverHtml = await driverRes.text();
     assert.match(driverHtml, /CaneTrack Driver/);
+    assert.match(driverHtml, /ATB Software/);
+
+    const logoRes = await fetch(`${baseUrl}/atb-logo.svg`);
+    assert.equal(logoRes.status, 200);
+    const logoSvg = await logoRes.text();
+    assert.match(logoSvg, /<svg/);
   } finally {
     await cleanup();
   }

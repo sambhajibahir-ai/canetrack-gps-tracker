@@ -6,6 +6,6 @@
     { "source": "/driver", "destination": "/web-app/driver.html" },
     { "source": "/driver/", "destination": "/web-app/driver.html" },
     { "source": "/", "destination": "/web-app/index.html" },
-    { "source": "/(styles\\.css|app\\.js|driver\\.js|manifest\\.json)", "destination": "/web-app/$1" }
+    { "source": "/(styles\\.css|app\\.js|driver\\.js|manifest\\.json|atb-logo\\.svg)", "destination": "/web-app/$1" }
   ]
 }

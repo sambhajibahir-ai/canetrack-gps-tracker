@@ -1,5 +1,8 @@
 <resources>
-    <string name="app_name">CaneTrack Driver GPS</string>
+    <string name="app_name">CaneTrack GPS — ATB Software</string>
+    <string name="app_title">CaneTrack Driver GPS</string>
+    <string name="company_brand">ATB Software (atbsoftware.in)</string>
+    <string name="company_legal">© 2026 ATB Software. All rights reserved.\nIvy Estate, Wagholi, Pune, Maharashtra 412207\nsupport@atbsoftware.in • https://atbsoftware.in</string>
     <string name="notif_channel_name">Live Vehicle GPS Tracking</string>
     <string name="status_active">Shift Active — Sending Live GPS</string>
     <string name="status_stopped">Tracking Stopped</string>

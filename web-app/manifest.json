@@ -1,9 +1,16 @@
 {
-  "name": "CaneTrack Driver GPS",
+  "name": "CaneTrack Driver GPS — ATB Software",
   "short_name": "CaneTrack",
   "start_url": "/driver",
   "display": "standalone",
   "background_color": "#0b1117",
   "theme_color": "#10b981",
-  "description": "Driver GPS tracker for sugarcane cutter machines, tractors, and transport trucks"
+  "description": "Driver GPS tracker by ATB Software (atbsoftware.in) for sugarcane cutter machines, tractors, and transport trucks",
+  "icons": [
+    {
+      "src": "/atb-logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
 }

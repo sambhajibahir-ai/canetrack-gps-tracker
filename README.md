@@ -1,6 +1,6 @@
-# CaneTrack — Sugarcane Vehicle & Machine GPS Tracking System
+# CaneTrack GPS — by ATB Software
 
-A complete fleet GPS tracking solution built for **sugarcane cutter machine owners** to monitor **harvesters (cutter machines), tractors, and sugarcane transport trucks** in real time by installing the tracker app on drivers' Android phones.
+A complete sugarcane vehicle and machine GPS tracking solution built by **ATB Software** ([atbsoftware.in](https://atbsoftware.in)) for **sugarcane cutter machine owners** to monitor **harvesters (cutter machines), tractors, and sugarcane transport trucks** in real time by installing the tracker app on drivers' Android phones.
 
 ## Folder Structure
 
@@ -72,4 +72,14 @@ This project includes `vercel.json` and `api/index.js` so you can deploy directl
    - `UPSTASH_REDIS_REST_URL`
    - `UPSTASH_REDIS_REST_TOKEN`
    (Or `KV_REST_API_URL` and `KV_REST_API_TOKEN`.) When configured, all serverless instances share persistent vehicle, route history, geofence, and alert state.
-4. Once deployed (e.g. `https://your-app.vercel.app`), set the **Owner Server URL** in the Android app (`android-app/`) to `https://your-app.vercel.app`, and drivers can also open `https://your-app.vercel.app/driver` directly over HTTPS.
+4. Once deployed (e.g. `https://canetrack-gps-tracker.vercel.app`), set the **Owner Server URL** in the Android app (`android-app/`) to `https://canetrack-gps-tracker.vercel.app`, and drivers can also open `https://canetrack-gps-tracker.vercel.app/driver` directly over HTTPS.
+
+---
+
+## Legal & Company Information
+
+- **Company:** ATB Software
+- **Website:** https://atbsoftware.in
+- **Address:** Ivy Estate, Wagholi, Pune, Maharashtra 412207, India
+- **Support Email:** support@atbsoftware.in
+- **Copyright:** © 2026 ATB Software. All rights reserved.
