@@ -70,7 +70,7 @@
             android:id="@+id/etServerUrl"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:hint="https://canetrack-gps-tracker.vercel.app"
+            android:hint="https://canefleettrack.atbsoftware.in"
             android:inputType="textUri"
             android:textColor="@color/text_primary"
             android:textColorHint="@color/text_muted" />

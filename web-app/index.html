@@ -13,17 +13,22 @@
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <div class="app-shell">
+  <div class="app-shell" id="appShell">
     <!-- Top Header -->
-    <header class="topbar">
-      <div class="brand">
-        <a class="brand-logo" href="https://atbsoftware.in" target="_blank" rel="noopener" title="ATB Software">
-          <img src="/atb-logo.svg" alt="ATB Software Logo" width="32" height="32" />
-        </a>
-        <div>
-          <h1>CaneTrack GPS <span class="brand-by">by ATB Software</span></h1>
-          <span class="subtitle">Sugarcane Cutter, Tractor &amp; Truck Live Tracker</span>
+    <header class="topbar" id="topbar">
+      <div class="brand-row">
+        <div class="brand">
+          <a class="brand-logo" href="https://atbsoftware.in" target="_blank" rel="noopener" title="ATB Software">
+            <img src="/atb-logo.svg" alt="ATB Software Logo" width="32" height="32" />
+          </a>
+          <div>
+            <h1>CaneTrack GPS <span class="brand-by">by ATB Software</span></h1>
+            <span class="subtitle">Sugarcane Cutter, Tractor &amp; Truck Live Tracker</span>
+          </div>
         </div>
+        <button class="btn btn-small btn-secondary mobile-menu-btn" id="btnToggleMobileMenu" type="button">
+          Menu
+        </button>
       </div>
 
       <div class="kpi-strip" id="kpiStrip">
@@ -66,6 +71,9 @@
         </button>
         <button class="btn btn-secondary" id="btnAccessModal" type="button">
           Access &amp; OTP
+        </button>
+        <button class="btn btn-secondary" id="btnTopFullMap" type="button">
+          Full Map
         </button>
         <a class="btn btn-outline" href="/driver" target="_blank" rel="noopener">
           Driver Phone App
@@ -187,11 +195,22 @@
           </div>
         </div>
 
+        <!-- Floating Map Controls Toolbar -->
+        <div class="map-toolbar" id="mapToolbar">
+          <button class="map-pill-btn" id="btnFullMap" type="button">Full Map</button>
+          <button class="map-pill-btn" id="btnToggleFleet" type="button">Hide Fleet</button>
+          <button class="map-pill-btn active" id="btnToggleAlerts" type="button">Alerts (<span id="alertPillCount">0</span>)</button>
+          <button class="map-pill-btn active" id="btnToggleGeofences" type="button">Geofences: ON</button>
+        </div>
+
         <!-- Alerts Drawer -->
         <div class="alerts-panel" id="alertsPanel">
           <div class="alerts-header">
             <h3>Live Alerts &amp; Geofence Events</h3>
-            <span class="badge-count" id="alertCount">0</span>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <span class="badge-count" id="alertCount">0</span>
+              <button class="icon-btn" id="btnCloseAlerts" type="button" title="Hide Alerts">&times;</button>
+            </div>
           </div>
           <ul class="alerts-list" id="alertsList">
             <li class="muted">Waiting for fleet telemetry...</li>

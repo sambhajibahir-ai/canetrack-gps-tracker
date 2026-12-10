@@ -21,7 +21,7 @@ class TrackingPrefs(context: Context) {
 
     fun load(): DriverConfig {
         return DriverConfig(
-            serverUrl = prefs.getString("server_url", "https://canetrack-gps-tracker.vercel.app") ?: "https://canetrack-gps-tracker.vercel.app",
+            serverUrl = prefs.getString("server_url", "https://canefleettrack.atbsoftware.in") ?: "https://canefleettrack.atbsoftware.in",
             clientId = prefs.getString("client_id", "DEMO") ?: "DEMO",
             driverOtp = prefs.getString("driver_otp", "123456") ?: "123456",
             authToken = prefs.getString("auth_token", "") ?: "",

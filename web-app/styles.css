@@ -47,6 +47,17 @@ body {
   flex-wrap: wrap;
 }
 
+.brand-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.mobile-menu-btn {
+  display: none;
+}
+
 .brand {
   display: flex;
   align-items: center;
@@ -554,7 +565,7 @@ body {
 
 .alerts-panel {
   position: absolute;
-  bottom: 12px;
+  bottom: 58px;
   right: 12px;
   width: 320px;
   max-width: calc(100% - 24px);
@@ -566,6 +577,55 @@ body {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+
+.map-toolbar {
+  position: absolute;
+  bottom: 12px;
+  left: 12px;
+  z-index: 720;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: calc(100% - 24px);
+}
+
+.map-pill-btn {
+  background: rgba(19, 28, 38, 0.94);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 999px;
+  padding: 6px 11px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(6px);
+}
+
+.map-pill-btn.active {
+  border-color: var(--primary);
+  color: #a7f3d0;
+  background: rgba(16, 185, 129, 0.18);
+}
+
+.app-shell.hide-sidebar .sidebar {
+  display: none;
+}
+
+.app-shell.hide-sidebar .workspace {
+  grid-template-columns: 1fr;
+  grid-template-rows: 1fr;
+}
+
+.app-shell.full-map .topbar,
+.app-shell.full-map .sidebar {
+  display: none;
+}
+
+.app-shell.full-map .workspace {
+  grid-template-columns: 1fr;
+  grid-template-rows: 1fr;
 }
 
 .alerts-header {
@@ -771,9 +831,23 @@ body {
 }
 
 @media (max-width: 900px) {
+  .topbar {
+    padding: 8px 12px;
+    gap: 8px;
+  }
+  .brand-row {
+    width: 100%;
+  }
+  .mobile-menu-btn {
+    display: inline-flex;
+  }
+  .topbar.mobile-collapsed .kpi-strip,
+  .topbar.mobile-collapsed .topbar-actions {
+    display: none;
+  }
   .workspace {
     grid-template-columns: 1fr;
-    grid-template-rows: 260px 1fr;
+    grid-template-rows: 200px 1fr;
   }
   .sidebar {
     border-right: none;
@@ -781,5 +855,15 @@ body {
   }
   .map-legend {
     display: none;
+  }
+  .detail-card {
+    max-height: 55%;
+    overflow-y: auto;
+    width: 290px;
+    padding: 10px 12px;
+  }
+  .alerts-panel {
+    max-height: 45%;
+    width: 290px;
   }
 }

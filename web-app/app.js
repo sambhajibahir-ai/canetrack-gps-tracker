@@ -30,12 +30,18 @@
     searchQuery: '',
     selectedId: null,
     showTrail: true,
+    fullMap: false,
+    showSidebar: true,
+    showAlerts: window.innerWidth > 900,
+    showGeofences: true,
     simulatorRunning: false,
     serverless: false,
     useLeaflet: typeof window.L !== 'undefined',
   };
 
   // DOM refs
+  const appShellEl = document.getElementById('appShell');
+  const topbarEl = document.getElementById('topbar');
   const vehicleListEl = document.getElementById('vehicleList');
   const searchInput = document.getElementById('searchInput');
   const filterTabs = document.getElementById('filterTabs');
@@ -43,10 +49,17 @@
   const streamText = document.getElementById('streamText');
   const btnToggleSim = document.getElementById('btnToggleSim');
   const detailCard = document.getElementById('detailCard');
+  const alertsPanelEl = document.getElementById('alertsPanel');
   const alertsListEl = document.getElementById('alertsList');
   const alertCountEl = document.getElementById('alertCount');
+  const alertPillCountEl = document.getElementById('alertPillCount');
   const clientBadgeEl = document.getElementById('clientBadge');
   const authOverlayEl = document.getElementById('authOverlay');
+  const btnFullMap = document.getElementById('btnFullMap');
+  const btnTopFullMap = document.getElementById('btnTopFullMap');
+  const btnToggleFleet = document.getElementById('btnToggleFleet');
+  const btnToggleAlerts = document.getElementById('btnToggleAlerts');
+  const btnToggleGeofences = document.getElementById('btnToggleGeofences');
 
   // Map setup
   let map = null;
@@ -261,6 +274,10 @@
     }
     geofenceLayers.clear();
 
+    if (!state.showGeofences) {
+      return;
+    }
+
     for (const gf of state.geofences) {
       const color = gf.kind === 'mill' ? '#f59e0b' : gf.kind === 'depot' ? '#38bdf8' : '#a855f7';
       const circle = L.circle([gf.lat, gf.lng], {
@@ -323,17 +340,19 @@
       y: (1 - (lat - minLat) / Math.max(0.0001, maxLat - minLat)) * (canvas.height - 80) + 40,
     });
 
-    for (const gf of state.geofences) {
-      const { x, y } = toXY(gf.lat, gf.lng);
-      ctx.beginPath();
-      ctx.arc(x, y, 26, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(168, 85, 247, 0.16)';
-      ctx.fill();
-      ctx.strokeStyle = '#a855f7';
-      ctx.stroke();
-      ctx.fillStyle = '#cbd5e1';
-      ctx.font = '11px sans-serif';
-      ctx.fillText(gf.name, x + 8, y - 8);
+    if (state.showGeofences) {
+      for (const gf of state.geofences) {
+        const { x, y } = toXY(gf.lat, gf.lng);
+        ctx.beginPath();
+        ctx.arc(x, y, 26, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(168, 85, 247, 0.16)';
+        ctx.fill();
+        ctx.strokeStyle = '#a855f7';
+        ctx.stroke();
+        ctx.fillStyle = '#cbd5e1';
+        ctx.font = '11px sans-serif';
+        ctx.fillText(gf.name, x + 8, y - 8);
+      }
     }
 
     for (const v of state.vehicles.values()) {
@@ -427,6 +446,11 @@
 
   function renderAlerts() {
     alertCountEl.textContent = state.alerts.length;
+    if (alertPillCountEl) {
+      alertPillCountEl.textContent = state.alerts.length;
+    }
+    alertsPanelEl.classList.toggle('hidden', !state.showAlerts);
+    btnToggleAlerts.classList.toggle('active', state.showAlerts);
     if (state.alerts.length === 0) {
       alertsListEl.innerHTML = '<li class="muted">No alerts yet.</li>';
       return;
@@ -442,6 +466,33 @@
       `
       )
       .join('');
+  }
+
+  function syncLayoutUi() {
+    appShellEl.classList.toggle('full-map', state.fullMap);
+    appShellEl.classList.toggle('hide-sidebar', !state.showSidebar);
+
+    btnFullMap.textContent = state.fullMap ? 'Show Panels' : 'Full Map';
+    btnFullMap.classList.toggle('active', state.fullMap);
+    if (btnTopFullMap) {
+      btnTopFullMap.textContent = state.fullMap ? 'Show Panels' : 'Full Map';
+    }
+
+    btnToggleFleet.textContent = state.showSidebar ? 'Hide Fleet' : 'Show Fleet';
+    btnToggleFleet.classList.toggle('active', state.showSidebar && !state.fullMap);
+    btnToggleFleet.style.display = state.fullMap ? 'none' : '';
+
+    btnToggleGeofences.textContent = state.showGeofences ? 'Geofences: ON' : 'Geofences: OFF';
+    btnToggleGeofences.classList.toggle('active', state.showGeofences);
+
+    alertsPanelEl.classList.toggle('hidden', !state.showAlerts);
+    btnToggleAlerts.classList.toggle('active', state.showAlerts);
+
+    if (map) {
+      setTimeout(() => map.invalidateSize(), 60);
+    } else {
+      drawFallbackCanvas();
+    }
   }
 
   function selectVehicle(id, centerOnMap = true) {
@@ -657,6 +708,45 @@
     })`;
     openModal('accessModal');
   });
+
+  function toggleFullMapMode() {
+    state.fullMap = !state.fullMap;
+    syncLayoutUi();
+  }
+
+  btnFullMap.addEventListener('click', toggleFullMapMode);
+  btnTopFullMap.addEventListener('click', toggleFullMapMode);
+
+  btnToggleFleet.addEventListener('click', () => {
+    state.showSidebar = !state.showSidebar;
+    syncLayoutUi();
+  });
+
+  btnToggleAlerts.addEventListener('click', () => {
+    state.showAlerts = !state.showAlerts;
+    syncLayoutUi();
+  });
+
+  document.getElementById('btnCloseAlerts').addEventListener('click', () => {
+    state.showAlerts = false;
+    syncLayoutUi();
+  });
+
+  btnToggleGeofences.addEventListener('click', () => {
+    state.showGeofences = !state.showGeofences;
+    renderGeofences();
+    syncLayoutUi();
+  });
+
+  document.getElementById('btnToggleMobileMenu').addEventListener('click', () => {
+    topbarEl.classList.toggle('mobile-collapsed');
+    if (map) setTimeout(() => map.invalidateSize(), 60);
+  });
+
+  if (window.innerWidth <= 900) {
+    topbarEl.classList.add('mobile-collapsed');
+  }
+  syncLayoutUi();
 
   document.getElementById('btnGenDriverOtp').addEventListener('click', async () => {
     const res = await apiFetch('/api/auth/driver-otp', {
